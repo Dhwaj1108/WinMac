@@ -10,6 +10,32 @@
 
 ---
 
+## M5 Optimization Fork (Dhwaj1108/WinMac)
+
+This fork extends upstream WinMac (`de51f8f`) with opt-in graphics, resolution, and GPU pass tuning in commit `3e379f9` for 16 GB Apple Silicon (M5) thermals and memory. When unset, default WinMac behaviour is unchanged.
+
+| Variable | Accepted values | Behaviour |
+|---|---|---|
+| `WINMAC_GRAPHICS_PRESET` | `inspect`, `cap`, `shadows`, `low`, `ultralow` (alias `lowest`, case-insensitive) | Hooks `frame_settings_mgr_apply` on the `0x6F8`-byte settings block: `inspect` logs initial Series S defaults only; `cap` sets `frame_rate=30` and `motion_blur=false`; `shadows` adds directional, local, RT, alpha, soft, grass, particle, and height shadow reductions; `low` adds `shadows`/`cap` plus GI, lighting, reflections, volumetrics, water (`256x128` reflections, SSR/sim/tessellation off), hair/tree/tessellation/POM/particle reductions, `ssro_samples=1`, `grass_lod=0.5`, `detail_dist=0.75`, `texture_distance_all=1.0`, and `sharpen=0.75` (preserving character skin limits and boot-sensitive fields); `ultralow` further sets `grass_lod=0.25`, `detail_dist=0.5`, and `small_cull=2.0`. |
+| `WINMAC_RENDER_SCALE` | Positive finite float (clamped to `0.25`–`1.0`) | Detours `frame_upscaler_fsr_render_size` to scale the 3D internal render width and height relative to output size, aligned to a `16` px grid. |
+| `WINMAC_OUTPUT_SIZE` | `<W>x<H>` (`W >= 640`, `H >= 360`) | Writes `video.resolutionFullscreen` (and legacy `3840x2160` UI layout flags) in `frame_settings_mgr_apply` (requires `WINMAC_GRAPHICS_PRESET` to be set) and patches the UI memory pool `mov` immediate (`ui_pool_bytes_for`, e.g. **72 MiB** for `1280x720` on `series-s` vs. stock 82 MiB for `1920x1080`). |
+| `WINMAC_SKIP_PROBE_RESOLVE` | `1` | Omits `CS_ScreenProbes_TemporalResolve` compute dispatches in the Metal command list when `WINMAC_AMBIENT=estimate` (the launcher default) is active, while keeping ambient and alpha-light tracking. |
+| `WINMAC_SKIP_COMPUTE_HASHES` | Comma-separated shader hash prefixes | Omits matching compute dispatches via `held_back` in the Metal command list (e.g. `<hash1>,<hash2>`). |
+
+Example launch command for a 16 GB M5 Mac (Series S native Metal backend, 720p UI pool patch, 30 FPS clamp, `WINMAC_METALFX_FG=0` so frame generation stays off; optionally append `WINMAC_SKIP_COMPUTE_HASHES=<hash1,hash2>`):
+
+```bash
+WINMAC_SET=16gb \
+WINMAC_GRAPHICS_PRESET=low \
+WINMAC_OUTPUT_SIZE=1280x720 \
+WINMAC_RENDER_SCALE=0.7 \
+WINMAC_SKIP_PROBE_RESOLVE=1 \
+WINMAC_METALFX_FG=0 \
+tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+```
+
+---
+
 ## Documentation
 
 | Guide | What it covers |
