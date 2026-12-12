@@ -2012,13 +2012,30 @@ extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, _indirect: u
     dispatch_mesh(this, x, 1, 1);
 }
 
+/// Opt-in compute shader hash-prefix skip list (`WINMAC_SKIP_COMPUTE_HASHES=<h1,h2,...>`),
+/// checked once per env and once per pipeline without touching default runs when unset.
+fn skipped_compute(pipeline: This) -> bool {
+    static RULE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let hashes = RULE.get_or_init(|| {
+        let v = std::env::var("WINMAC_SKIP_COMPUTE_HASHES").unwrap_or_default();
+        let list: Vec<String> = v.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        if !list.is_empty() {
+            tracing::info!(programs = ?list, "WINMAC_SKIP_COMPUTE_HASHES: matching compute dispatches omitted");
+        }
+        list
+    });
+    !hashes.is_empty() && crate::pipeline::has_shader(pipeline, hashes)
+}
+
 /// Whether a dispatch with title pipeline `pipeline` is held back, as the
 /// D3D12 path holds it (`State::execute_indirect`, `State::dispatch`): the
 /// acceleration-structure builder's in a frame it does not run whole
 /// (`crate::pipeline::held_back`; partial runs leave garbage bounds in title
 /// memory), and ray passes with nothing to trace.
 fn held_back(pipeline: This) -> bool {
-    crate::pipeline::held_back(pipeline) || crate::pipeline::ray_pass_left_out(pipeline, false)
+    crate::pipeline::held_back(pipeline)
+        || crate::pipeline::ray_pass_left_out(pipeline, false)
+        || skipped_compute(pipeline)
 }
 
 /// Whether the command buffer is committed before the indirect dispatch of
@@ -2292,7 +2309,25 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
                 return;
             }
         }
+        let skip_probe_resolve = {
+            static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *SKIP.get_or_init(|| {
+                std::env::var("WINMAC_SKIP_PROBE_RESOLVE").is_ok_and(|v| v.trim() == "1")
+                    && crate::ambient_estimate::on()
+            }) && (crate::pipeline::ambient_role(r.pipeline as This) & crate::ambient::RESOLVES != 0)
+        };
         r.apply_pending_twin_uses();
+        if skip_probe_resolve {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::info!("WINMAC_SKIP_PROBE_RESOLVE=1: skipping CS_ScreenProbes_TemporalResolve compute before ambient estimate raise");
+            });
+            r.arg_buf = args;
+            r.arg_fixes = arg_fixes;
+            r.ambient(p);
+            r.alpha_light(p);
+            return;
+        }
         r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
         r.current.stream.fix_bytes(&arg_fixes);
         r.arg_buf = args;
