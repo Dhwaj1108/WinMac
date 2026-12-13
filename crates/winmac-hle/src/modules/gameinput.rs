@@ -70,6 +70,12 @@ pub fn bound_keys() -> Option<Vec<(winmac_core::pad::PadControl, Vec<u8>)>> {
         (C::LeftStickRight, &["move_right"]),
     ];
     let mut keys: Vec<(C, Vec<u8>)> = actions.into_iter().map(|(control, names)| (control, of(names))).collect();
+    // The left button presses X unarmed (`lmb_melee`): X's prompts (smash, jump, climb) show the mouse.
+    if bindings.option("lmb_melee") != 0.0
+        && let Some((_, x)) = keys.iter_mut().find(|(control, _)| *control == C::X)
+    {
+        x.insert(0, 0x01);
+    }
     for control in [C::RightStickUp, C::RightStickDown, C::RightStickLeft, C::RightStickRight] {
         keys.push((control, Vec::new()));
     }
