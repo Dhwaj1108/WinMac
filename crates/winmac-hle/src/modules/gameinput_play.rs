@@ -272,7 +272,7 @@ impl Play {
             let (pan_x, pan_y) = if left {
                 let speed = map.option("map_drag_speed").clamp(0.1, 5.0);
                 let most = PAN_RANGE * 3.0;
-                let mut pan = |stored: &mut f32, moved: f32| {
+                let pan = |stored: &mut f32, moved: f32| {
                     *stored = (*stored + moved * speed).clamp(-most, most);
                     let mut stick = (*stored / PAN_RANGE).clamp(-1.0, 1.0);
                     if stored.abs() < 0.5 {

@@ -82,6 +82,11 @@ pub fn bound_keys() -> Option<Vec<(winmac_core::pad::PadControl, Vec<u8>)>> {
     Some(keys)
 }
 
+/// `controls.ini`'s value of option `name` (its default when the file leaves it out), for the settings menu.
+pub(crate) fn controls_option(name: &str) -> Option<f32> {
+    Some(bind::load().option(name))
+}
+
 /// The first key bound to `spin` (the hotwire's both sticks, V by default) with the keyboard keymap; `None` otherwise.
 pub fn spin_key() -> Option<u8> {
     if !std::env::var("WINMAC_KEYMAP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pc")) {
