@@ -229,6 +229,10 @@ impl Play {
             let mut buttons = 0;
             for &(action, bits) in BUTTONS {
                 let bits = if action == "menu" && menu_back { B } else { bits };
+                // Back is Escape and Backspace only: reload's keys (C) do nothing here.
+                if action == "reload" {
+                    continue;
+                }
                 // The mouse's own bindings give way to the map's.
                 if map
                     .keys(action)
@@ -339,6 +343,10 @@ impl Play {
         let mut buttons = 0;
         for &(action, bits) in BUTTONS {
             let bits = if action == "menu" && menu_back { B } else { bits };
+            // In the menus back is Escape and Backspace only: reload's keys (C) do nothing there.
+            if action == "reload" && !title.playing {
+                continue;
+            }
             if map
                 .keys(action)
                 .iter()
@@ -608,6 +616,16 @@ mod tests {
         // V no longer changes the view; M does.
         assert_eq!(poll(&[b'V'], FOOT).0.buttons & VIEW, 0);
         assert_eq!(poll(&[b'M'], FOOT).0.buttons & VIEW, VIEW);
+    }
+
+    #[test]
+    fn c_is_not_back_in_the_menus_or_on_the_map() {
+        let menu = Title { playing: false, ..FOOT };
+        assert_eq!(poll(&[b'C'], menu).0.buttons & B, 0);
+        assert_eq!(poll(&[b'C'], MAP).0.buttons & B, 0);
+        assert_eq!(poll(&[0x08], menu).0.buttons & B, B);
+        assert_eq!(poll(&[0x08], MAP).0.buttons & B, B);
+        assert_eq!(poll(&[b'C'], FOOT).0.buttons & B, B);
     }
 
     #[test]
