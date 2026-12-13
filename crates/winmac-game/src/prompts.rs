@@ -200,7 +200,8 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x12 | 0xA4 | 0xA5 => "Alt",
         0x14 => "Caps",
         VK_ESCAPE => "Esc",
-        0x20 => "Space",
+        // The space bar as a sign (open box: a line with a tick at each end), not the word.
+        0x20 => "\u{2423}",
         0x21 => "PgUp",
         0x22 => "PgDn",
         0x23 => "End",
@@ -1867,7 +1868,7 @@ mod tests {
         );
         assert_eq!(
             labels_for(Some(&bound), &[PadControl::X, PadControl::Y]),
-            Some(vec!["Space", "5"])
+            Some(vec!["\u{2423}", "5"])
         );
 
         assert_eq!(
