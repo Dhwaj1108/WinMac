@@ -33,7 +33,9 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
     ("cover", "Q, MOUSE3"),
     ("look_behind", "N"),
     ("focus", "CAPSLOCK"),
-    ("view", "V, M"),
+    ("view", "M"),
+    // Held, both sticks turn round by themselves: the hotwire and other prompts that ask for both sticks turned.
+    ("spin", "V"),
     ("menu", "ESC"),
     ("pause", "P"),
     ("map", "none"),
@@ -81,6 +83,8 @@ pub(super) const OPTIONS: &[(&str, f32)] = &[
     ("stick_drag_range", 400.0),
     ("flight_mouse", 1.0),
     ("scroll_zoom", 1.0),
+    // `spin`: 0 turns the sticks up, left, down (anticlockwise), 1 the other way.
+    ("spin_clockwise", 0.0),
 ];
 
 /// The virtual key of a binding's name; the mouse's buttons are the Windows codes 1, 2, 4, 5, 6.

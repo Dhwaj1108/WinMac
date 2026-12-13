@@ -486,9 +486,22 @@ impl Play {
                 look.paused = true;
             }
         }
+        // `spin` held (V): both sticks go round together, one turn in SPIN_TURN, whatever seat the player is in,
+        // for the prompts that ask for both sticks turned (a hotwire), which the keys cannot do at the wheel
+        // (W / S are the triggers there) and the mouse cannot do while it turns the camera.
+        if held("spin") {
+            let turn = (now % SPIN_TURN) as f32 / SPIN_TURN as f32 * std::f32::consts::TAU;
+            let x = if map.option("spin_clockwise") != 0.0 { turn.sin() } else { -turn.sin() };
+            (out.left_x, out.left_y) = (x, turn.cos());
+            (out.right_x, out.right_y) = (x, turn.cos());
+            look.paused = true;
+        }
         (out, look)
     }
 }
+
+/// One turn of the sticks while `spin` is held, in microseconds.
+const SPIN_TURN: u64 = 700_000;
 
 #[cfg(test)]
 mod tests {
@@ -513,6 +526,28 @@ mod tests {
 
     fn poll(down: &[u8], title: Title) -> (PadState, Look) {
         Play::default().apply(PadState::default(), down, title, (0.0, 0.0), 0)
+    }
+
+    #[test]
+    fn v_turns_both_sticks_round_even_at_the_wheel() {
+        let driver = Title { driving: true, ..FOOT };
+        let mut play = Play::default();
+        // A quarter turn apart: up, then left (anticlockwise), on both sticks.
+        let at = |play: &mut Play, t: u64| {
+            let (pad, look) = play.apply(PadState::default(), &[b'V'], driver, (0.0, 0.0), t);
+            assert!(look.paused);
+            assert_eq!((pad.left_x, pad.left_y), (pad.right_x, pad.right_y));
+            (pad.left_x, pad.left_y)
+        };
+        let (x0, y0) = at(&mut play, 0);
+        assert!(x0.abs() < 1e-3 && (y0 - 1.0).abs() < 1e-3);
+        let (x1, y1) = at(&mut play, SPIN_TURN / 4);
+        assert!((x1 + 1.0).abs() < 1e-3 && y1.abs() < 1e-3);
+        let (pad, _) = play.apply(PadState::default(), &[], driver, (0.0, 0.0), SPIN_TURN / 2);
+        assert_eq!((pad.left_x, pad.right_x, pad.right_y), (0.0, 0.0, 0.0));
+        // V no longer changes the view; M does.
+        assert_eq!(poll(&[b'V'], FOOT).0.buttons & VIEW, 0);
+        assert_eq!(poll(&[b'M'], FOOT).0.buttons & VIEW, VIEW);
     }
 
     #[test]
