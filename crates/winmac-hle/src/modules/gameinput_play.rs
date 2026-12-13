@@ -233,7 +233,9 @@ impl Play {
                     buttons |= bits;
                 }
             }
-            for (vk, bits) in [(MOUSE_RIGHT, B), (MOUSE_MIDDLE, X)] {
+            // As on a web map: the right button places the waypoint (A at the map's cursor), the middle one is X;
+            // Escape and Backspace go back.
+            for (vk, bits) in [(MOUSE_RIGHT, A), (MOUSE_MIDDLE, X)] {
                 if down.contains(&vk) {
                     buttons |= bits;
                 }
@@ -647,6 +649,8 @@ mod tests {
         assert_eq!(at(&[], (0.0, 0.0), 1_100_000).0.buttons & A, A);
         assert_eq!(at(&[], (0.0, 0.0), 1_150_000).0.buttons & A, A);
         assert_eq!(at(&[], (0.0, 0.0), 1_300_000).0.buttons & A, 0);
+        // The right button places the waypoint: A, not back.
+        assert_eq!(at(&[MOUSE_RIGHT], (0.0, 0.0), 2_000_000).0.buttons & (A | B), A);
     }
 
     #[test]

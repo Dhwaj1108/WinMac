@@ -355,6 +355,12 @@ mod image {
                 "controls: seat changed"
             );
         }
+        // Each change of the map and the menus is logged (which the mouse and keys follow).
+        static SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xff);
+        let shown = u8::from(map) | u8::from(playing) << 1;
+        if SHOWN.swap(shown, Ordering::Relaxed) != shown {
+            tracing::info!(map, playing, "controls: map / menu state changed");
+        }
         Title {
             driving: seat == Some(false),
             flying: seat == Some(true),
