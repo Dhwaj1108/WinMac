@@ -727,6 +727,11 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
     }
     name.strip_prefix(ICON_CLASS)?;
     let number = icon_number(name).filter(|&number| number < u64::BITS)?;
+    // Each icon the title shows is logged once, with the time, to learn which icon a prompt uses (the hotwire's).
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SEEN.fetch_or(1 << number, Ordering::Relaxed) & (1 << number) == 0 {
+        tracing::info!(number, "prompts: icon first shown");
+    }
     let exported = EXPORTED.iter().fold(0, |all, look| all | look.load(Ordering::Relaxed));
     if exported & (1 << number) == 0 {
         return None;
