@@ -343,8 +343,9 @@ impl Play {
         let mut buttons = 0;
         for &(action, bits) in BUTTONS {
             let bits = if action == "menu" && menu_back { B } else { bits };
-            // In the menus back is Escape and Backspace only: reload's keys (C) do nothing there.
-            if action == "reload" && !title.playing {
+            // In the menus back is Escape and Backspace only: reload's keys (C) do nothing there. In play
+            // Backspace (cancel) does nothing: B is C's there.
+            if (action == "reload" && !title.playing) || (action == "cancel" && title.playing) {
                 continue;
             }
             if map
@@ -619,6 +620,8 @@ mod tests {
         assert_eq!(poll(&[0x08], menu).0.buttons & B, B);
         assert_eq!(poll(&[0x08], MAP).0.buttons & B, B);
         assert_eq!(poll(&[b'C'], FOOT).0.buttons & B, B);
+        // Backspace in play: nothing (no crouch).
+        assert_eq!(poll(&[0x08], FOOT).0.buttons, 0);
     }
 
     #[test]
