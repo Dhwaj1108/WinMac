@@ -51,7 +51,7 @@ pub fn bound_keys() -> Option<Vec<(winmac_core::pad::PadControl, Vec<u8>)>> {
         (C::Menu, &["menu", "pause"]),
         (C::View, &["view", "map"]),
         (C::A, &["sprint", "confirm"]),
-        (C::B, &["reload", "cancel"]),
+        (C::B, &["cancel", "reload"]),
         (C::X, &["jump", "melee"]),
         (C::Y, &["enter_vehicle"]),
         (C::Up, &["dpad_up"]),

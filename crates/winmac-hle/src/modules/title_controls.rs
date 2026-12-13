@@ -342,6 +342,7 @@ mod image {
         let (playing, seat, wheel, unarmed) = unsafe {
             let playing = in_play(base);
             if playing && !map {
+                log_hud(base);
                 (true, seat(base), wheel_shown(base), unarmed(base))
             } else {
                 (playing, None, false, false)
@@ -544,6 +545,67 @@ mod image {
             }
         }
         false
+    }
+
+    /// `WINMAC_HUD_LOG=1`: logs each HUD component the title starts or stops showing, by its name's hash (and the
+    /// name, where it is one of a few guesses), to find which one the phone is.
+    ///
+    /// # Safety
+    /// `base` is the 1.0.2.1 image.
+    unsafe fn log_hud(base: usize) {
+        use std::sync::Mutex;
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var("WINMAC_HUD_LOG").is_ok_and(|v| v.trim() == "1")) {
+            return;
+        }
+        static SHOWN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        const GUESSES: &[&[u8]] = &[
+            b"hud_quick_select", b"phone", b"cellphone", b"hud_phone", b"phone_camera", b"cellphone_camera",
+            b"camera", b"hud_camera", b"phone_hud", b"smartphone",
+        ];
+        let mut now = Vec::new();
+        // SAFETY: the HUD manager and its sorted table, each pointer checked before it is read through.
+        unsafe {
+            let mgr = ((base + UI_HUD_MGR) as *const u64).read_unaligned();
+            if !ptr_ok(mgr) {
+                return;
+            }
+            let entries = ((mgr + 0x20) as *const u64).read_unaligned();
+            let count = ((mgr + 0x28) as *const u16).read_unaligned() as usize;
+            if !(1..=4096).contains(&count) || !ptr_ok(entries) {
+                return;
+            }
+            for i in 0..count {
+                let entry = entries + (i * 16) as u64;
+                let hash = (entry as *const u32).read_unaligned();
+                let comp = ((entry + 8) as *const u64).read_unaligned();
+                if !ptr_ok(comp) {
+                    continue;
+                }
+                let vtbl = (comp as *const u64).read_unaligned();
+                if !ptr_ok(vtbl) || ((vtbl + 0x28) as *const u64).read_unaligned() != (base + HUD_STD_STATE_VFN) as u64 {
+                    continue;
+                }
+                if ((comp + 0x3a) as *const u8).read() != 2 || ((comp + 0x38) as *const u16).read_unaligned() != 0 {
+                    continue;
+                }
+                let vis = ((comp + 0x34) as *const u32).read_unaligned();
+                if (vis & 2) != 0 || (vis & 1) == 0 {
+                    now.push(hash);
+                }
+            }
+        }
+        let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let name = |h: u32| {
+            GUESSES.iter().find(|g| joaat(g) == h).map_or(String::new(), |g| String::from_utf8_lossy(g).into_owned())
+        };
+        for &h in now.iter().filter(|h| !shown.contains(h)) {
+            tracing::info!(hash = format_args!("{h:08x}"), name = %name(h), "controls: HUD component shown");
+        }
+        for &h in shown.iter().filter(|h| !now.contains(h)) {
+            tracing::info!(hash = format_args!("{h:08x}"), name = %name(h), "controls: HUD component hidden");
+        }
+        *shown = now;
     }
 
     const fn joaat(name: &[u8]) -> u32 {
