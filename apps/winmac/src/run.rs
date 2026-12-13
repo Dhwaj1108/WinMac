@@ -142,6 +142,9 @@ pub fn run(
             class_lookup_entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60],
         };
         prompts::use_bound_keys(keys);
+        if let Some(spin) = winmac_hle::modules::gameinput::spin_key() {
+            prompts::use_spin_key(spin);
+        }
         // SAFETY: the mapped, bound title image of that build; no title thread runs yet.
         match unsafe { hook::install(&image, offsets, vec![Style::KeyCaps], Box::new(|| Some(Style::KeyCaps))) } {
             Ok(()) => println!("prompts        keyboard keys: hook placed"),

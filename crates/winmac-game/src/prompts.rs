@@ -253,6 +253,23 @@ pub fn use_printed_letters(printed: [u8; 26]) -> bool {
 /// when it is on: the prompts show those in place of the stand-in pad's.
 static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 
+/// The key that pushes both sticks for the hotwire (`spin`, V), when bound.
+static SPIN_KEY: OnceLock<u8> = OnceLock::new();
+
+/// The icons the hotwire prompt shows (Series 1.0.2.1: the two stick gauges, 17 and 26, and the arrows in them, left
+/// stick right 15 and right stick left 23): with a spin key they are drawn as that key.
+const SPIN_ICONS: [u32; 4] = [15, 17, 23, 26];
+
+/// Sets the hotwire's key ([`SPIN_ICONS`]). Call before the icon movie loads; later calls change nothing.
+pub fn use_spin_key(virtual_key: u8) {
+    let _ = SPIN_KEY.set(virtual_key);
+}
+
+/// The label an icon has as the hotwire's key, if it is one of [`SPIN_ICONS`] and the key is set.
+fn spin_label(number: u32) -> Option<&'static str> {
+    SPIN_ICONS.contains(&number).then(|| SPIN_KEY.get().copied().and_then(key_label)).flatten()
+}
+
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
 /// when keys were given already. Right Stick directions explicitly left empty
@@ -984,6 +1001,16 @@ fn key_caps_with_bound(
         let Some(icon_controls) = controls(number) else {
             continue;
         };
+        if let Some(key) = spin_label(number) {
+            for character in key.chars() {
+                if asked.insert(character)
+                    && let Some(found) = glyph(character)
+                {
+                    glyphs.insert(character, found);
+                }
+            }
+            continue;
+        }
         if icon_controls.len() == 1 || both_sticks_key(bound, icon_controls).is_some() {
             if mouse_button_for(bound, icon_controls).is_some() {
                 continue;
@@ -1013,7 +1040,8 @@ fn key_caps_with_bound(
         let Some(icon_controls) = controls(*number) else {
             continue;
         };
-        if icon_controls.len() >= 2 && both_sticks_key(bound, icon_controls).is_none() {
+        let spin = spin_label(*number);
+        if spin.is_none() && icon_controls.len() >= 2 && both_sticks_key(bound, icon_controls).is_none() {
             if let Some(layout) = multi_layout_for(bound, icon_controls) {
                 if let Some(multi_bodies) = render_multi_icon(layout, shapes, &glyphs) {
                     bodies.extend(multi_bodies);
@@ -1025,7 +1053,9 @@ fn key_caps_with_bound(
             }
             continue;
         }
-        if let Some(button) = mouse_button_for(bound, icon_controls) {
+        if spin.is_none()
+            && let Some(button) = mouse_button_for(bound, icon_controls)
+        {
             if let Some(mouse_bodies) = mouse_icons::render_mouse_icon(button, shapes) {
                 bodies.extend(mouse_bodies);
             }
@@ -1036,7 +1066,7 @@ fn key_caps_with_bound(
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = labels_for(bound, icon_controls) else {
+        let Some(keys) = spin.map(|key| vec![key]).or_else(|| labels_for(bound, icon_controls)) else {
             if let Some(dir) = mouse_move_for(bound, icon_controls)
                 && let Some(move_bodies) = mouse_icons::render_mouse_move_icon(dir, shapes)
             {

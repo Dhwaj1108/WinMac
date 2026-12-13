@@ -82,6 +82,14 @@ pub fn bound_keys() -> Option<Vec<(winmac_core::pad::PadControl, Vec<u8>)>> {
     Some(keys)
 }
 
+/// The first key bound to `spin` (the hotwire's both sticks, V by default) with the keyboard keymap; `None` otherwise.
+pub fn spin_key() -> Option<u8> {
+    if !std::env::var("WINMAC_KEYMAP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pc")) {
+        return None;
+    }
+    bind::load().keys("spin").first().copied()
+}
+
 /// A `WINMAC_KEYS` key: a letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`,
 /// `Up`, `Down`, `Left`, `Right` (the stand-in pad's table maps them to
 /// buttons).
