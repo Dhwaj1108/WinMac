@@ -100,6 +100,9 @@ const PAN_RANGE: f32 = 12.0;
 const MAP_CLICK_MOST: u64 = 300_000;
 const MAP_CLICK_SLOP: f32 = 6.0;
 const MAP_CLICK_HOLD: u64 = 120_000;
+/// A drag's least stick (past the dead zone) and the share of PAN_RANGE each poll pays out.
+const MAP_PAN_LEAST: f32 = 0.25;
+const MAP_PAN_PAY: f32 = 0.35;
 
 /// Mouse counts from the flying stick's centre to full, and how fast it returns there, in µs.
 const FLY_RANGE: f32 = 150.0;
@@ -139,6 +142,8 @@ pub(super) struct Play {
     /// click with little travel is A), and until when a click's A is held.
     map_drag: Option<(u64, f32)>,
     map_click_until: u64,
+    /// The drag's travel not yet given to the stick (mouse points), so a drag moves the map steadily.
+    map_pan: (f32, f32),
     /// Where the mouse has put the flying stick, and when.
     fly: ((f32, f32), u64),
 }
@@ -257,7 +262,32 @@ impl Play {
             if now < self.map_click_until {
                 buttons |= A;
             }
-            let (pan_x, pan_y) = if left { Self::travel((0.0, 0.0), motion, PAN_RANGE) } else { (0.0, 0.0) };
+            // The drag's travel is stored and paid out over the next polls: each poll's stick is the stored travel
+            // over PAN_RANGE (never under MAP_PAN_LEAST, the stick's dead zone, and never over 1), and that poll
+            // pays MAP_PAN_PAY of a range. Letting go stops the map.
+            let (pan_x, pan_y) = if left {
+                let speed = map.option("map_drag_speed").clamp(0.1, 5.0);
+                let most = PAN_RANGE * 3.0;
+                let mut pan = |stored: &mut f32, moved: f32| {
+                    *stored = (*stored + moved * speed).clamp(-most, most);
+                    let mut stick = (*stored / PAN_RANGE).clamp(-1.0, 1.0);
+                    if stored.abs() < 0.5 {
+                        stick = 0.0;
+                    } else if stick.abs() < MAP_PAN_LEAST {
+                        stick = MAP_PAN_LEAST.copysign(stick);
+                    }
+                    let paid = stick * PAN_RANGE * MAP_PAN_PAY;
+                    *stored = if paid.abs() >= stored.abs() { 0.0 } else { *stored - paid };
+                    stick
+                };
+                let (mut x, mut y) = self.map_pan;
+                let out = (pan(&mut x, motion.0), -pan(&mut y, motion.1));
+                self.map_pan = (x, y);
+                out
+            } else {
+                self.map_pan = (0.0, 0.0);
+                (0.0, 0.0)
+            };
             let out = PadState {
                 buttons,
                 right_trigger: f32::from(u8::from(scroll & LEFT != 0)),
@@ -519,9 +549,11 @@ impl Play {
         // (W / S are the triggers there) and the mouse cannot do while it turns the camera.
         if held("spin") {
             let turn = (now % SPIN_TURN) as f32 / SPIN_TURN as f32 * std::f32::consts::TAU;
-            let x = if map.option("spin_clockwise") != 0.0 { turn.sin() } else { -turn.sin() };
+            // The hotwire's two gauges: the left stick turns clockwise, the right one anticlockwise
+            // (`spin_flip` swaps them).
+            let x = if map.option("spin_flip") != 0.0 { -turn.sin() } else { turn.sin() };
             (out.left_x, out.left_y) = (x, turn.cos());
-            (out.right_x, out.right_y) = (x, turn.cos());
+            (out.right_x, out.right_y) = (-x, turn.cos());
             look.paused = true;
         }
         (out, look)
@@ -560,17 +592,17 @@ mod tests {
     fn v_turns_both_sticks_round_even_at_the_wheel() {
         let driver = Title { driving: true, ..FOOT };
         let mut play = Play::default();
-        // A quarter turn apart: up, then left (anticlockwise), on both sticks.
+        // A quarter turn apart: up, then right on the left stick (clockwise), left on the right one (anticlockwise).
         let at = |play: &mut Play, t: u64| {
             let (pad, look) = play.apply(PadState::default(), &[b'V'], driver, (0.0, 0.0), t);
             assert!(look.paused);
-            assert_eq!((pad.left_x, pad.left_y), (pad.right_x, pad.right_y));
+            assert_eq!((pad.left_x, pad.left_y), (-pad.right_x, pad.right_y));
             (pad.left_x, pad.left_y)
         };
         let (x0, y0) = at(&mut play, 0);
         assert!(x0.abs() < 1e-3 && (y0 - 1.0).abs() < 1e-3);
         let (x1, y1) = at(&mut play, SPIN_TURN / 4);
-        assert!((x1 + 1.0).abs() < 1e-3 && y1.abs() < 1e-3);
+        assert!((x1 - 1.0).abs() < 1e-3 && y1.abs() < 1e-3);
         let (pad, _) = play.apply(PadState::default(), &[], driver, (0.0, 0.0), SPIN_TURN / 2);
         assert_eq!((pad.left_x, pad.right_x, pad.right_y), (0.0, 0.0, 0.0));
         // V no longer changes the view; M does.
@@ -637,11 +669,16 @@ mod tests {
         let (pad, look) = at(&[], (6.0, 0.0), 0);
         assert_eq!((pad.buttons, pad.left_x), (0, 0.0));
         assert!(look.paused);
-        // Held and moved: the map is dragged, no A.
+        // Held and moved: the map is dragged, no A; a small move still gets past the dead zone, and the stored
+        // travel keeps paying out while the button is held.
         let (pad, _) = at(&[MOUSE_LEFT], (6.0, 0.0), 10_000);
         assert_eq!((pad.buttons & A, pad.left_x), (0, -0.5));
+        let (pad, _) = at(&[MOUSE_LEFT], (1.0, 0.0), 20_000);
+        assert!(pad.left_x <= -0.25, "{}", pad.left_x);
+        let (pad, _) = at(&[MOUSE_LEFT], (0.0, 0.0), 30_000);
+        assert!(pad.left_x < 0.0);
         let (pad, _) = at(&[MOUSE_LEFT], (6.0, 0.0), 50_000);
-        assert_eq!(pad.left_x, -0.5);
+        assert!(pad.left_x < 0.0);
         // Let go after a drag: no A.
         assert_eq!(at(&[], (0.0, 0.0), 80_000).0.buttons & A, 0);
         // A short click with no travel: A for a moment.

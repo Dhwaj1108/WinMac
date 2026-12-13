@@ -72,6 +72,7 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
 pub(super) const OPTIONS: &[(&str, f32)] = &[
     ("sensitivity", 1.0),
     ("ads_sensitivity", 1.0),
+    ("map_drag_speed", 1.0),
     ("invert_y", 0.0),
     ("wheel_invert", 0.0),
     ("keyboard_driving", 1.0),
@@ -84,7 +85,7 @@ pub(super) const OPTIONS: &[(&str, f32)] = &[
     ("flight_mouse", 1.0),
     ("scroll_zoom", 1.0),
     // `spin`: 0 turns the sticks up, left, down (anticlockwise), 1 the other way.
-    ("spin_clockwise", 0.0),
+    ("spin_flip", 0.0),
 ];
 
 /// The virtual key of a binding's name; the mouse's buttons are the Windows codes 1, 2, 4, 5, 6.
