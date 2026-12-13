@@ -18,7 +18,7 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
     ("right_stick_down", "K"),
     ("right_stick_left", "J"),
     ("right_stick_right", "L"),
-    ("shoot_key", "MOUSE1, X"),
+    ("shoot_key", "MOUSE1"),
     ("aim_key", "MOUSE2, Z"),
     ("sprint", "SPACE"),
     ("confirm", "ENTER"),
@@ -32,7 +32,7 @@ pub(super) const ACTIONS: &[(&str, &str)] = &[
     ("weapon_wheel", "TAB"),
     ("cover", "Q, MOUSE3"),
     ("look_behind", "N"),
-    ("focus", "CAPSLOCK"),
+    ("focus", "X, CAPSLOCK"),
     ("view", "M"),
     // Held, both sticks turn round by themselves: the hotwire and other prompts that ask for both sticks turned.
     ("spin", "V"),

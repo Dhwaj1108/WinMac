@@ -287,10 +287,23 @@ fn labels_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
     controls: &[PadControl],
 ) -> Option<Vec<&'static str>> {
+    if let Some(key) = both_sticks_key(bound, controls) {
+        return Some(vec![key]);
+    }
     controls
         .iter()
         .map(|&control| control_key(bound, control).and_then(key_label))
         .collect()
+}
+
+/// Both sticks pressed in (L3 + R3) where one key presses both (`focus`, bound under each stick): that key's
+/// label, one cap in place of the two sticks' own keys (Shift + N).
+fn both_sticks_key(bound: Option<&[(PadControl, Vec<u8>)]>, controls: &[PadControl]) -> Option<&'static str> {
+    let ([PadControl::LeftStick, PadControl::RightStick] | [PadControl::RightStick, PadControl::LeftStick]) = controls else {
+        return None;
+    };
+    let keys = |control: PadControl| bound.into_iter().flatten().filter(move |(c, _)| *c == control).flat_map(|(_, keys)| keys.iter().copied());
+    keys(PadControl::LeftStick).filter(|k| keys(PadControl::RightStick).any(|r| r == *k)).find_map(key_label)
 }
 
 /// What one slot of a multi-control prompt renders as.
@@ -971,7 +984,7 @@ fn key_caps_with_bound(
         let Some(icon_controls) = controls(number) else {
             continue;
         };
-        if icon_controls.len() == 1 {
+        if icon_controls.len() == 1 || both_sticks_key(bound, icon_controls).is_some() {
             if mouse_button_for(bound, icon_controls).is_some() {
                 continue;
             }
@@ -1000,7 +1013,7 @@ fn key_caps_with_bound(
         let Some(icon_controls) = controls(*number) else {
             continue;
         };
-        if icon_controls.len() >= 2 {
+        if icon_controls.len() >= 2 && both_sticks_key(bound, icon_controls).is_none() {
             if let Some(layout) = multi_layout_for(bound, icon_controls) {
                 if let Some(multi_bodies) = render_multi_icon(layout, shapes, &glyphs) {
                     bodies.extend(multi_bodies);
@@ -1885,6 +1898,11 @@ mod tests {
         );
         // The stick itself has no keyboard key; keep its gamepad picture.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStick]), None);
+        // One key bound under both sticks (focus) is the both-sticks prompt's one cap; each stick alone keeps its own.
+        let both = vec![(PadControl::LeftStick, vec![0xA0, b'X']), (PadControl::RightStick, vec![b'N', b'X'])];
+        assert_eq!(labels_for(Some(&both), &[PadControl::LeftStick, PadControl::RightStick]), Some(vec!["X"]));
+        assert_eq!(labels_for(Some(&both), &[PadControl::LeftStick]), Some(vec!["Shift"]));
+        assert_eq!(labels_for(Some(&both), &[PadControl::RightStick]), Some(vec!["N"]));
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
     }

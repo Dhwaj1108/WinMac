@@ -95,6 +95,11 @@ const ZOOM_MOST: f32 = 4.0;
 const WHEEL_RANGE: f32 = 120.0;
 /// Mouse counts per poll that are a full stick on the map and in flight.
 const PAN_RANGE: f32 = 12.0;
+/// A click on the map: the left button let go within this (microseconds) of going down, the mouse moved at most
+/// MAP_CLICK_SLOP points; its A is held for MAP_CLICK_HOLD.
+const MAP_CLICK_MOST: u64 = 300_000;
+const MAP_CLICK_SLOP: f32 = 6.0;
+const MAP_CLICK_HOLD: u64 = 120_000;
 
 /// Mouse counts from the flying stick's centre to full, and how fast it returns there, in µs.
 const FLY_RANGE: f32 = 150.0;
@@ -130,6 +135,10 @@ pub(super) struct Play {
     /// What the menu key (Escape) means while it is held, fixed when it went down: `Some(true)` is back
     /// (B), as it went down in a menu or on the map; `Some(false)` the Menu button, as in play.
     menu_back: Option<bool>,
+    /// On the map: when the left button went down and how far the mouse has gone since (a drag pans, a short
+    /// click with little travel is A), and until when a click's A is held.
+    map_drag: Option<(u64, f32)>,
+    map_click_until: u64,
     /// Where the mouse has put the flying stick, and when.
     fly: ((f32, f32), u64),
 }
@@ -224,12 +233,29 @@ impl Play {
                     buttons |= bits;
                 }
             }
-            for (vk, bits) in [(MOUSE_LEFT, A), (MOUSE_RIGHT, B), (MOUSE_MIDDLE, X)] {
+            for (vk, bits) in [(MOUSE_RIGHT, B), (MOUSE_MIDDLE, X)] {
                 if down.contains(&vk) {
                     buttons |= bits;
                 }
             }
-            let (pan_x, pan_y) = Self::travel((0.0, 0.0), motion, PAN_RANGE);
+            // The left button held drags the map; let go soon after going down, with the mouse hardly moved, it is
+            // a click: A (a waypoint, a pick). The mouse moved with no button held leaves the map where it is.
+            let left = down.contains(&MOUSE_LEFT);
+            match (left, self.map_drag) {
+                (true, None) => self.map_drag = Some((now, motion.0.hypot(motion.1))),
+                (true, Some((since, moved))) => self.map_drag = Some((since, moved + motion.0.hypot(motion.1))),
+                (false, Some((since, moved))) => {
+                    if now.saturating_sub(since) <= MAP_CLICK_MOST && moved < MAP_CLICK_SLOP {
+                        self.map_click_until = now + MAP_CLICK_HOLD;
+                    }
+                    self.map_drag = None;
+                }
+                (false, None) => {}
+            }
+            if now < self.map_click_until {
+                buttons |= A;
+            }
+            let (pan_x, pan_y) = if left { Self::travel((0.0, 0.0), motion, PAN_RANGE) } else { (0.0, 0.0) };
             let out = PadState {
                 buttons,
                 right_trigger: f32::from(u8::from(scroll & LEFT != 0)),
@@ -602,11 +628,25 @@ mod tests {
     }
 
     #[test]
-    fn on_the_map_the_mouse_pans_and_clicks() {
-        let (pad, look) =
-            Play::default().apply(PadState::default(), &[MOUSE_LEFT], MAP, (6.0, 0.0), 0);
-        assert_eq!((pad.buttons, pad.right_trigger, pad.left_x), (A, 0.0, -0.5));
+    fn on_the_map_a_drag_pans_and_a_click_is_a() {
+        let mut play = Play::default();
+        let mut at = |down: &[u8], motion: (f32, f32), t: u64| play.apply(PadState::default(), down, MAP, motion, t);
+        // The mouse alone moves nothing.
+        let (pad, look) = at(&[], (6.0, 0.0), 0);
+        assert_eq!((pad.buttons, pad.left_x), (0, 0.0));
         assert!(look.paused);
+        // Held and moved: the map is dragged, no A.
+        let (pad, _) = at(&[MOUSE_LEFT], (6.0, 0.0), 10_000);
+        assert_eq!((pad.buttons & A, pad.left_x), (0, -0.5));
+        let (pad, _) = at(&[MOUSE_LEFT], (6.0, 0.0), 50_000);
+        assert_eq!(pad.left_x, -0.5);
+        // Let go after a drag: no A.
+        assert_eq!(at(&[], (0.0, 0.0), 80_000).0.buttons & A, 0);
+        // A short click with no travel: A for a moment.
+        at(&[MOUSE_LEFT], (0.0, 0.0), 1_000_000);
+        assert_eq!(at(&[], (0.0, 0.0), 1_100_000).0.buttons & A, A);
+        assert_eq!(at(&[], (0.0, 0.0), 1_150_000).0.buttons & A, A);
+        assert_eq!(at(&[], (0.0, 0.0), 1_300_000).0.buttons & A, 0);
     }
 
     #[test]
