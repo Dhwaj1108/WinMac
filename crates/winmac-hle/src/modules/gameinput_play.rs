@@ -127,6 +127,9 @@ pub(super) struct Play {
     on_foot_keys: bool,
     /// The aim zoom the scroll wheel has set; 0 not aiming.
     zoom: f32,
+    /// What the menu key (Escape) means while it is held, fixed when it went down: `Some(true)` is back
+    /// (B), as it went down in a menu or on the map; `Some(false)` the Menu button, as in play.
+    menu_back: Option<bool>,
     /// Where the mouse has put the flying stick, and when.
     fly: ((f32, f32), u64),
 }
@@ -181,6 +184,14 @@ impl Play {
             .collect();
         self.last = down.to_vec();
 
+        // Escape is back (B) in the menus and on the map, and the Menu button (pause) in play. What it means is
+        // taken when it goes down, so the press that opens the pause menu does not go on to close it.
+        if !self.bindings.held("menu", down) {
+            self.menu_back = None;
+        } else if self.menu_back.is_none() {
+            self.menu_back = Some(title.map || !title.playing);
+        }
+        let menu_back = self.menu_back == Some(true);
         let map = &self.bindings;
         let held = |action: &str| map.held(action, down);
         let value = |action: &str| f32::from(u8::from(map.held(action, down)));
@@ -203,6 +214,7 @@ impl Play {
             // The mouse pans, the wheel zooms, the buttons are A / B / X.
             let mut buttons = 0;
             for &(action, bits) in BUTTONS {
+                let bits = if action == "menu" && menu_back { B } else { bits };
                 // The mouse's own bindings give way to the map's.
                 if map
                     .keys(action)
@@ -268,6 +280,7 @@ impl Play {
 
         let mut buttons = 0;
         for &(action, bits) in BUTTONS {
+            let bits = if action == "menu" && menu_back { B } else { bits };
             if map
                 .keys(action)
                 .iter()
@@ -500,6 +513,23 @@ mod tests {
 
     fn poll(down: &[u8], title: Title) -> (PadState, Look) {
         Play::default().apply(PadState::default(), down, title, (0.0, 0.0), 0)
+    }
+
+    #[test]
+    fn escape_pauses_in_play_and_goes_back_in_menus_and_on_the_map() {
+        const ESC: u8 = 0x1B;
+        let menu = Title { playing: false, ..FOOT };
+        assert_eq!(poll(&[ESC], FOOT).0.buttons & (MENU | B), MENU);
+        assert_eq!(poll(&[ESC], menu).0.buttons & (MENU | B), B);
+        assert_eq!(poll(&[ESC], MAP).0.buttons & (MENU | B), B);
+        // Held from play into the pause menu it opened, it stays the Menu button until let go.
+        let mut play = Play::default();
+        let first = play.apply(PadState::default(), &[ESC], FOOT, (0.0, 0.0), 0).0.buttons;
+        let held = play.apply(PadState::default(), &[ESC], menu, (0.0, 0.0), 16).0.buttons;
+        assert_eq!((first & (MENU | B), held & (MENU | B)), (MENU, MENU));
+        play.apply(PadState::default(), &[], menu, (0.0, 0.0), 32);
+        let again = play.apply(PadState::default(), &[ESC], menu, (0.0, 0.0), 48).0.buttons;
+        assert_eq!(again & (MENU | B), B);
     }
 
     #[test]
