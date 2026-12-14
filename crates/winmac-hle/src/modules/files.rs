@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
-use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
 use crate::{HleExport, HleModule, hle_export};
 
@@ -62,6 +62,22 @@ fn is_mounted(index: usize) -> bool {
     MOUNTED.load(Ordering::Acquire) & (1 << index) != 0
 }
 
+/// Host drive letters currently present as a bitmask (`1 << (letter - 'A')`).
+/// Probes `A:\`..`Z:\` via `GetDriveTypeW` instead of calling `GetLogicalDrives()`, which in
+/// CrossOver Wine loops indefinitely on `\DosDevices` when a long HID symlink (`>160` B) exists.
+fn host_drives() -> u32 {
+    let mut mask = 0u32;
+    let mut path = [u16::from(b'A'), u16::from(b':'), u16::from(b'\\'), 0];
+    for index in 0..26u32 {
+        path[0] = u16::from(b'A') + index as u16;
+        // SAFETY: `path` is a NUL-terminated UTF-16 `X:\` drive root string.
+        if unsafe { GetDriveTypeW(path.as_ptr()) } > 1 {
+            mask |= 1 << index;
+        }
+    }
+    mask
+}
+
 /// Gives the host folder `root` a drive letter (the same one if it already
 /// has one): the highest letter neither the host nor another mount uses.
 pub fn mount(root: &Path) -> Option<char> {
@@ -70,8 +86,7 @@ pub fn mount(root: &Path) -> Option<char> {
     if let Some(index) = drives.iter().position(|r| r.as_ref() == Some(&wide)) {
         return Some(char::from(b'A' + index as u8));
     }
-    // SAFETY: no arguments.
-    let host = unsafe { GetLogicalDrives() };
+    let host = host_drives();
     let letter = (b'D'..=b'Z').rev().find(|&l| host >> (l - b'A') & 1 == 0 && drives[usize::from(l - b'A')].is_none())?;
     tracing::info!(drive = %char::from(letter), root = %root.display(), "virtual drive");
     let index = usize::from(letter - b'A');
@@ -92,7 +107,7 @@ pub fn mount_at(letter: char, root: &Path) {
         return;
     };
     // SAFETY: no arguments.
-    let hides_host_drive = unsafe { GetLogicalDrives() } >> index & 1 != 0;
+    let hides_host_drive = host_drives() >> index & 1 != 0;
     tracing::info!(drive = %letter, root = %root.display(), hides_host_drive, "virtual drive");
     let mut drives = drives_write();
     drives[index as usize] = Some(root_wide(root));
