@@ -1,10 +1,17 @@
-//! The visible window caption: the title's text followed by our statistics.
+//! The visible window caption: the window name followed by our statistics.
 
 const SEPARATOR: &str = " | WinMac ";
 
 /// Replaces the suffix left by an earlier presenter. A replacement swap
 /// chain reads the visible caption, which already contains that suffix.
 pub(crate) fn with_stats(caption: &[u16], stats: &str) -> Vec<u16> {
+    // A replacement presenter may already see WinMac's own statistics.
+    let name: Vec<_> = "WinMac".encode_utf16().collect();
+    if let Some(rest) = caption.strip_prefix(name.as_slice()) {
+        if rest.is_empty() || rest.strip_prefix(&[b' ' as u16]).is_some_and(looks_like_stats) {
+            return format!("WinMac {stats}").encode_utf16().collect();
+        }
+    }
     let separator: Vec<u16> = SEPARATOR.encode_utf16().collect();
     let base_len = caption
         .windows(separator.len())
@@ -44,6 +51,15 @@ mod tests {
 
     fn text(wide: &[u16]) -> String {
         String::from_utf16_lossy(wide)
+    }
+
+    #[test]
+    fn winmac_appears_once_across_presenter_changes() {
+        let base: Vec<_> = "WinMac".encode_utf16().collect();
+        let first = with_stats(&base, "30 fps 33.3 ms/frame 100 draws/frame");
+        assert_eq!(text(&first), "WinMac 30 fps 33.3 ms/frame 100 draws/frame");
+        let next = with_stats(&first, "60 fps 16.7 ms/frame 200 draws/frame");
+        assert_eq!(text(&next), "WinMac 60 fps 16.7 ms/frame 200 draws/frame");
     }
 
     #[test]
