@@ -866,6 +866,7 @@ pub fn run(
         }
     }
     crate::mods::load_mods();
+    crate::hooks::graphics_tuning(image.base());
     winmac_loader::report_crashes();
     winmac_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     winmac_hle::runtime::use_console_timers();

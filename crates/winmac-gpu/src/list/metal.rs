@@ -2342,13 +2342,30 @@ extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, _indirect: u
     dispatch_mesh(this, x, 1, 1);
 }
 
+/// Opt-in compute shader hash-prefix skip list (`WINMAC_SKIP_COMPUTE_HASHES=<h1,h2,...>`),
+/// checked once per env and once per pipeline without touching default runs when unset.
+fn skipped_compute(pipeline: This) -> bool {
+    static RULE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let hashes = RULE.get_or_init(|| {
+        let v = std::env::var("WINMAC_SKIP_COMPUTE_HASHES").unwrap_or_default();
+        let list: Vec<String> = v.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        if !list.is_empty() {
+            tracing::info!(programs = ?list, "WINMAC_SKIP_COMPUTE_HASHES: matching compute dispatches omitted");
+        }
+        list
+    });
+    !hashes.is_empty() && crate::pipeline::has_shader(pipeline, hashes)
+}
+
 /// Whether a dispatch with title pipeline `pipeline` is held back, as the
 /// D3D12 path holds it (`State::execute_indirect`, `State::dispatch`): the
 /// acceleration-structure builder's in a frame it does not run whole
 /// (`crate::pipeline::held_back`; partial runs leave garbage bounds in title
 /// memory), and ray passes with nothing to trace.
 fn held_back(pipeline: This) -> bool {
-    crate::pipeline::held_back(pipeline) || crate::pipeline::ray_pass_left_out(pipeline, false)
+    crate::pipeline::held_back(pipeline)
+        || crate::pipeline::ray_pass_left_out(pipeline, false)
+        || skipped_compute(pipeline)
 }
 
 /// Whether the command buffer is committed before the indirect dispatch of

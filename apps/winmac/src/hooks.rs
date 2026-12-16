@@ -732,12 +732,43 @@ pub fn aim_vignette(base: usize) {
 
 static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
+static PRESET_KIND: OnceLock<winmac_game::hooks::GraphicsPreset> = OnceLock::new();
+static OUTPUT_SIZE_OVERRIDE: OnceLock<(u32, u32)> = OnceLock::new();
+static RENDER_SIZE_ORIG: AtomicUsize = AtomicUsize::new(0);
+static RENDER_SCALE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
+/// Detour of `frame_settings_mgr_apply(manager, settings, flag)`: applies WinMac's F10 settings
+/// (`motion_blur`, `frame_rate`) and enforces `WINMAC_GRAPHICS_PRESET` overrides inside the
+/// title's `0x6F8`-byte settings block before applying.
+extern "system" fn settings_applied(manager: usize, settings: *mut u8, flag: u32) -> u64 {
     // SAFETY: the title's settings block, writable on the applying thread.
-    unsafe { winmac_hle::settings::applying(settings as *mut u8) };
+    unsafe { winmac_hle::settings::applying(settings) };
+    if !settings.is_null()
+        && let Some(&preset) = PRESET_KIND.get()
+    {
+        // SAFETY: `frame_settings_mgr_apply` takes the title's live `0x6F8`-byte settings block.
+        let block = unsafe { std::slice::from_raw_parts_mut(settings, winmac_game::hooks::SETTINGS_BLOCK_LEN) };
+        static LOGGED_BEFORE: std::sync::Once = std::sync::Once::new();
+        LOGGED_BEFORE.call_once(|| {
+            let defaults = winmac_game::hooks::describe_block_fields(block);
+            tracing::info!(defaults = %defaults, "Series S initial settings before preset");
+        });
+        let written = winmac_game::hooks::apply_preset_to_block(block, preset);
+        if let Some(&(ow, oh)) = OUTPUT_SIZE_OVERRIDE.get() {
+            let _ = winmac_game::hooks::apply_output_size_to_block(block, ow, oh);
+        }
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| {
+            tracing::info!(
+                preset = preset.as_str(),
+                fields = written,
+                output_size = ?OUTPUT_SIZE_OVERRIDE.get(),
+                "graphics preset applied inside frame_settings_mgr_apply"
+            );
+        });
+    }
     // SAFETY: original function with its own arguments.
-    let original: extern "system" fn(usize, usize, u32) -> u64 =
+    let original: extern "system" fn(usize, *mut u8, u32) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
     original(manager, settings, flag)
 }
@@ -947,6 +978,114 @@ mod instance_list {
                 tracing::info!("instance list: bounded append guard installed");
             }
             Err(e) => tracing::warn!("instance list: detour failed: {e}"),
+        }
+    }
+}
+
+/// Detour of `frame_upscaler_fsr_render_size(fsr, width, height, out_width, out_height)`:
+/// replaces output internal render dimensions with `WINMAC_RENDER_SCALE * out` aligned to 16 px.
+extern "system" fn fsr_render_size(
+    fsr: usize,
+    width: *mut i32,
+    height: *mut i32,
+    out_width: i32,
+    out_height: i32,
+) -> i32 {
+    // SAFETY: pointer written by `place_group` before any title thread executes.
+    let original: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 =
+        unsafe { std::mem::transmute(RENDER_SIZE_ORIG.load(Ordering::Acquire)) };
+    let orig_h = original(fsr, width, height, out_width, out_height);
+    let scale = f64::from_bits(RENDER_SCALE_BITS.load(Ordering::Acquire));
+    if width.is_null() || height.is_null() || out_width <= 0 || out_height <= 0 || scale <= 0.0 {
+        return orig_h;
+    }
+    let (w, h) = winmac_game::hooks::scaled_render_size(out_width, out_height, scale);
+    // SAFETY: `width` and `height` are valid writable out-parameters populated by `original`.
+    unsafe {
+        width.write(w);
+        height.write(h);
+    }
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        tracing::info!(
+            out_width,
+            out_height,
+            render_width = w,
+            render_height = h,
+            scale,
+            "WINMAC_RENDER_SCALE applied in frame_upscaler_fsr_render_size"
+        );
+    });
+    h
+}
+
+/// Installs opt-in graphics preset (`WINMAC_GRAPHICS_PRESET`), UI pool / output override
+/// (`WINMAC_OUTPUT_SIZE`), and fallback render-scale (`WINMAC_RENDER_SCALE`) detours.
+pub fn graphics_tuning(base: usize) {
+    let hooks = winmac_game::hooks::hooks();
+
+    if let Some((ow, oh)) = winmac_game::hooks::parse_output_size(
+        std::env::var("WINMAC_OUTPUT_SIZE").ok().as_deref(),
+    ) {
+        let series_x = std::env::var("WINMAC_CONSOLE")
+            .ok()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("series-x"));
+        let is_stock = (!series_x && (ow, oh) == (1920, 1080))
+            || (series_x && (ow, oh) == (3840, 2160));
+        let pool_ok = if is_stock {
+            true
+        } else {
+            let pool = winmac_game::hooks::ui_pool_bytes_for(ow, oh).to_le_bytes();
+            let (rva, stock) = if series_x {
+                (winmac_game::hooks::UI_POOL_SERIES_X_RVA, winmac_game::hooks::UI_POOL_SERIES_X_STOCK)
+            } else {
+                (winmac_game::hooks::UI_POOL_SERIES_S_RVA, winmac_game::hooks::UI_POOL_SERIES_S_STOCK)
+            };
+            let rep = [stock[0], pool[0], pool[1], pool[2], pool[3]];
+            let ok = winmac_loader::patch_code(base as u64, rva, &stock, &rep);
+            if ok {
+                println!(
+                    "ui memory pool : {} MiB for {ow}x{oh} at title+{rva:#x}",
+                    u32::from_le_bytes(pool) >> 20
+                );
+            } else {
+                tracing::warn!("hook: UI pool at title+{rva:#x} did not match stock bytes; skipping WINMAC_OUTPUT_SIZE");
+            }
+            ok
+        };
+        if pool_ok {
+            let _ = OUTPUT_SIZE_OVERRIDE.set((ow, oh));
+        }
+    }
+
+    if let Some(preset) = winmac_game::hooks::GraphicsPreset::parse(
+        std::env::var("WINMAC_GRAPHICS_PRESET").ok().as_deref(),
+    ) && let Some(ref f) = hooks.settings_apply
+    {
+        if SETTINGS_APPLY.load(Ordering::Acquire) != 0 {
+            if PRESET_KIND.set(preset).is_ok() {
+                println!("graphics preset: {} enforced at frame_settings_mgr_apply (title+{:#x})", preset.as_str(), f.rva);
+            }
+        } else {
+            let group = [("frame_settings_mgr_apply", f, settings_applied as *const () as usize, &SETTINGS_APPLY)];
+            if group_matches(base, &group) && PRESET_KIND.set(preset).is_ok() && place_group(base, &group) {
+                println!("graphics preset: {} enforced at frame_settings_mgr_apply (title+{:#x})", preset.as_str(), f.rva);
+            }
+        }
+    }
+
+    if let Some(scale) = winmac_game::hooks::parse_render_scale(
+        std::env::var("WINMAC_RENDER_SCALE").ok().as_deref(),
+    ) && let Some(ref f) = hooks.render_size
+    {
+        if RENDER_SIZE.load(Ordering::Acquire) != 0 {
+            tracing::info!("WINMAC_RENDER_SCALE skipped: WINMAC_UPSCALER_MODE already detoured render size");
+        } else {
+            RENDER_SCALE_BITS.store(scale.to_bits(), Ordering::Release);
+            let group = [("frame_upscaler_fsr_render_size", f, fsr_render_size as *const () as usize, &RENDER_SIZE_ORIG)];
+            if group_matches(base, &group) && place_group(base, &group) {
+                println!("render scale   : {:.2}x enforced at frame_upscaler_fsr_render_size (title+{:#x})", scale, f.rva);
+            }
         }
     }
 }
