@@ -11,6 +11,30 @@
 
 ---
 
+## M5 Optimization Fork (Dhwaj1108/WinMac)
+
+This fork is rebased onto upstream WinMac `v0.1.9` (`626004c`) with opt-in graphics presets, resolution/render-scale overrides, Wine drive-probe protection (`GetDriveTypeW`), and opt-in compute dispatch skips tuned for 16 GB Apple Silicon (M5) thermals and unified memory. When unset, default WinMac behaviour is unchanged.
+
+| Variable | Accepted values | Behaviour |
+|---|---|---|
+| `WINMAC_GRAPHICS_PRESET` | `inspect`, `cap`, `shadows`, `low`, `ultralow` (alias `lowest`, case-insensitive) | Hooks `frame_settings_mgr_apply` on the `0x6F8`-byte settings block: `inspect` logs initial Series S defaults only; `cap` sets `frame_rate=30`, `desired_fps=30.0`, `force_desired_fps=true`, and `motion_blur=false`; `shadows` adds directional, local, RT, alpha, soft, grass, particle, and height shadow reductions; `low` adds `shadows`/`cap` plus GI, lighting, mirror, reflections, volumetrics, `water_tess=0`, `hair_gpu_memory_budget=0`, tessellation/decal/deepsurface/SSRO/tree/imposter/vehicle reductions, `grass_lod=0.5`, `detail_dist=0.75`, `texture_distance_all=1.0`, and `sharpen=0.75` (preserving Series S water refraction/SSR/sim, `alpha_transmission`, skin limits, and boot-sensitive fields); `ultralow` further sets `grass_lod=0.25`, `detail_dist=0.5`, and `small_cull=2.0`. |
+| `WINMAC_RENDER_SCALE` | Positive finite float (clamped to `0.25`–`1.0`) | Detours `frame_upscaler_fsr_render_size` to scale the 3D internal render width and height relative to output size aligned to a `16` px grid (skipped if upstream `WINMAC_UPSCALER_MODE` already hooked it). |
+| `WINMAC_OUTPUT_SIZE` | `<W>x<H>` (`W >= 640`, `H >= 360`) | Writes `video.resolutionFullscreen` (and legacy `3840x2160` UI layout flags) in `frame_settings_mgr_apply` (requires `WINMAC_GRAPHICS_PRESET` to be set) and patches the UI memory pool `mov` immediate (`ui_pool_bytes_for`, e.g. **72 MiB** for `1280x720` or **78 MiB** for `1664x936` on `series-s` vs. stock 82 MiB for `1920x1080`). |
+| `WINMAC_SKIP_COMPUTE_HASHES` | Comma-separated shader hash prefixes | Omits matching compute dispatches via `held_back` in the Metal command list (e.g. `<hash1>,<hash2>`). |
+
+Example launch command for a 16 GB M5 Mac (Series S native Metal backend, 720p UI pool patch, 30 FPS clamp, `WINMAC_METAL_GOVERNOR=1` via `16gb`, `WINMAC_METALFX_FG=0` so frame generation stays off):
+
+```bash
+WINMAC_SET=16gb \
+WINMAC_GRAPHICS_PRESET=low \
+WINMAC_OUTPUT_SIZE=1280x720 \
+WINMAC_RENDER_SCALE=0.7 \
+WINMAC_METALFX_FG=0 \
+tools/macos/repro-native.sh "/path/to/<title executable>.exe"
+```
+
+---
+
 ## Documentation
 
 | Guide | What it covers |
