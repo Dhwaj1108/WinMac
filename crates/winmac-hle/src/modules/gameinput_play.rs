@@ -145,6 +145,7 @@ pub(super) struct Play {
     /// The drag's travel not yet given to the stick (mouse points), so a drag moves the map steadily.
     map_pan: (f32, f32),
     /// Where the mouse has put the flying stick, and when.
+    aim_locked: bool,
     fly: ((f32, f32), u64),
     /// Where the mouse has turned the sticks while `spin` is held; `None` until it moves in this hold.
     spin: Option<(f32, f32)>,
@@ -184,6 +185,7 @@ impl Play {
         now: u64,
     ) -> (PadState, Look) {
         let pressed = |vk: u8| down.contains(&vk) && !self.last.contains(&vk);
+        let right_clicked = pressed(MOUSE_RIGHT);
         if pressed(F5) {
             self.on_foot_keys = !self.on_foot_keys;
         }
@@ -222,6 +224,13 @@ impl Play {
         let option = |control, name| controls::value(control, map.option(name));
         let driving = title.driving && !self.on_foot_keys && option(Control::KeyboardDriving, "keyboard_driving") != 0.0;
         let tab = held("weapon_wheel");
+        let aim_toggle = option(Control::AimToggle, "aim_toggle") != 0.0;
+        if !aim_toggle || !title.playing || title.map || driving || flying || tab {
+            self.aim_locked = false;
+        } else if right_clicked {
+            self.aim_locked = !self.aim_locked;
+        }
+        let aiming = held("aim_key") || self.aim_locked;
         let mut look = Look {
             paused: false,
             speed: map.option("sensitivity"),
@@ -375,7 +384,7 @@ impl Play {
                 });
         }
         // Aiming on foot, the wheel zooms the camera instead of changing weapon; letting go of aim ends it.
-        if held("aim_key") && !driving && !flying && !tab && option(Control::ScrollZoom, "scroll_zoom") != 0.0 {
+        if aiming && !driving && !flying && !tab && option(Control::ScrollZoom, "scroll_zoom") != 0.0 {
             let mut zoom = self.zoom.max(1.0);
             if scroll != 0 {
                 zoom *= if scroll & LEFT != 0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
@@ -398,7 +407,7 @@ impl Play {
         };
         let mut out = PadState {
             buttons,
-            left_trigger: value("aim_key"),
+            left_trigger: value("aim_key").max(f32::from(u8::from(self.aim_locked))),
             right_trigger: value("shoot_key"),
             left_x: axis("move_right", "move_left") * walk,
             left_y: axis("move_up", "move_down") * walk,
@@ -879,5 +888,37 @@ mod tests {
     fn slot_angles_can_be_given() {
         assert_eq!(parse_slots(None), DEFAULT_SLOTS);
         assert_eq!(parse_slots(Some("90, x,10"))[..3], [90.0, 45.0, 10.0]);
+    }
+
+    #[test]
+    fn z_aims_and_trackpad_aim_toggle_allows_left_click_while_locked() {
+        // Holding Z aims without touching the trackpad right button.
+        let (pad, _) = poll(&[b'Z'], FOOT);
+        assert_eq!(pad.left_trigger, 1.0);
+
+        let mut play = Play {
+            bindings: Bindings::parse("aim_toggle = 1"),
+            ..Default::default()
+        };
+        let unarmed = Title { unarmed: true, ..FOOT };
+
+        // First right-click locks aim on; releasing keeps LT held while left-click punches with X.
+        let (pad, _) = play.apply(PadState::default(), &[MOUSE_RIGHT], unarmed, (0.0, 0.0), 0);
+        assert_eq!(pad.left_trigger, 1.0);
+        let (pad, _) = play.apply(PadState::default(), &[], unarmed, (0.0, 0.0), 1);
+        assert_eq!(pad.left_trigger, 1.0);
+        let (pad, _) = play.apply(PadState::default(), &[MOUSE_LEFT], unarmed, (0.0, 0.0), 2);
+        assert_eq!((pad.left_trigger, pad.buttons & X), (1.0, X));
+
+        // Second right-click unlocks aim once released.
+        let _ = play.apply(PadState::default(), &[MOUSE_RIGHT], unarmed, (0.0, 0.0), 3);
+        let (pad, _) = play.apply(PadState::default(), &[], unarmed, (0.0, 0.0), 4);
+        assert_eq!(pad.left_trigger, 0.0);
+
+        // Entering a vehicle clears an active aim lock cleanly.
+        let _ = play.apply(PadState::default(), &[MOUSE_RIGHT], unarmed, (0.0, 0.0), 5);
+        let _ = play.apply(PadState::default(), &[], WHEEL, (0.0, 0.0), 6);
+        let (pad, _) = play.apply(PadState::default(), &[], unarmed, (0.0, 0.0), 7);
+        assert_eq!(pad.left_trigger, 0.0);
     }
 }

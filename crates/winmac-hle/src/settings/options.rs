@@ -78,6 +78,8 @@ pub enum Control {
     FlightMouse,
     /// The left button also presses the fight button with no weapon out (`controls.ini` `lmb_melee`).
     ClickFights,
+    /// Tapping right click toggles aim lock on foot for trackpads (`controls.ini` `aim_toggle`).
+    AimToggle,
 }
 
 /// Screen effects that can be disabled on next launch.
@@ -422,6 +424,15 @@ pub const SETTINGS: &[Setting] = &[
         about: "Response curve for the physical right thumbstick: linear or quadratic (finer aim near center).",
         target: Target::StickCurve(Stick::Right),
         choices: STICK_CURVE,
+        when: When::Now,
+    },
+    Setting {
+        key: "aim_toggle",
+        page: Page::Controls,
+        label: "Trackpad aim",
+        about: "Tap right click to toggle aim on foot; click again or drive to release.",
+        target: Target::Control(Control::AimToggle),
+        choices: SWITCH,
         when: When::Now,
     },
     Setting {

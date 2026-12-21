@@ -114,6 +114,23 @@ mod image {
     const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
     const PED_COMP_WEAPON: usize = 0x4b;
     const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
+    const UNARMED_OR_MELEE_HASHES: &[u32] = &[
+        0,
+        WEAPON_UNARMED_HASH,
+        // Unarmed variants (1..12)
+        0x117C_38E9, 0x3657_0765, 0x49D2_7B05, 0x51F4_6B13, 0x7CE5_574E, 0xAA9A_07A0,
+        0xCA18_897A, 0xD09C_7B82, 0xE55C_5763, 0xE7A0_6CE9, 0xED1C_DFF9, 0xF0C8_AEDA,
+        // Knives & blades
+        0x8D61_85FC, 0x98E7_9C22, 0xD5B2_8DE0, 0x4969_611C, 0xEC26_DA4A, 0xBB98_E9A9,
+        0x1F1A_340C, 0x6B99_2EEE, 0xED6E_6008, 0xA17B_7528, 0x3DEF_9F33, 0x8A54_5EC9,
+        // Brass knuckles, bats, clubs, hammers & tools
+        0xA856_495A, 0x29E4_8687, 0x3043_58ED, 0xE957_8D10, 0x3BB4_EDF6, 0x573F_E73A,
+        0xF59F_9D17, 0x92B2_4A47, 0xD39B_ACD9, 0x72E7_B75C, 0x2EDA_FB4B, 0x2ADA_4BA0,
+        0xDC97_2F17, 0x25DC_BACC, 0xFB1F_3128, 0x57DF_654F, 0xCD41_EFD4, 0x027D_F103,
+        0x44B3_E022, 0xC64C_C482, 0x5357_41A4, 0x6531_E559,
+        // Sports melee (golf clubs & tennis racket)
+        0x0208_AC5F, 0x2B14_D923, 0x74FB_F8D2, 0x1D1E_ABBB, 0x6D3C_24F6, 0x7B80_6ACE,
+    ];
 
     /// The follow camera's call to its auto-center update.
     const AUTO_CENTER_CALL_SITE: usize = 0x007c_5ee1;
@@ -142,6 +159,7 @@ mod image {
     static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
     static LAST_MAP_US: AtomicU64 = AtomicU64::new(0);
     static DRIVING: AtomicBool = AtomicBool::new(false);
+    static LAST_WEAPON_HASH: AtomicU32 = AtomicU32::new(u32::MAX);
     static CAM_DX: AtomicI32 = AtomicI32::new(0);
     static CAM_DY: AtomicI32 = AtomicI32::new(0);
     static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
@@ -827,9 +845,19 @@ mod image {
                 return false;
             }
             let handle = ((player + 0x9c) as *const u32).read_unaligned();
-            ped_component(base, handle, PED_COMP_WEAPON).is_some_and(|comp| {
-                ((comp + 0x1714) as *const u32).read_unaligned() == WEAPON_UNARMED_HASH
-            })
+            let Some(comp) = ped_component(base, handle, PED_COMP_WEAPON) else {
+                return false;
+            };
+            let hash = ((comp + 0x1714) as *const u32).read_unaligned();
+            let melee = UNARMED_OR_MELEE_HASHES.contains(&hash);
+            if LAST_WEAPON_HASH.swap(hash, Ordering::Relaxed) != hash {
+                tracing::info!(
+                    hash = format_args!("{hash:#010x}"),
+                    unarmed = melee,
+                    "controls: equipped weapon changed"
+                );
+            }
+            melee
         }
     }
 }

@@ -30,6 +30,7 @@ pub(super) const OPTIONS: &[(&str, f32)] = &[
     ("walk_scale", 0.4),
     ("soft_trigger_scale", 0.45),
     ("lmb_melee", 1.0),
+    ("aim_toggle", 0.0),
     ("wheel_radial_panels", 0.0),
     ("stick_drag_range", 400.0),
     ("flight_mouse", 1.0),
@@ -399,10 +400,14 @@ pub(super) fn load() -> Bindings {
     let Some(path) = path() else {
         return Bindings::default();
     };
-    match std::fs::read_to_string(&path) {
+    let (mut bindings, explicit_aim_toggle) = match std::fs::read_to_string(&path) {
         Ok(text) => {
             tracing::info!(path = %path.display(), "controls: read");
-            Bindings::parse(&text)
+            let explicit = text.lines().any(|line| {
+                let active = line.split(';').next().unwrap_or("").trim();
+                active.starts_with("aim_toggle") && active.contains('=')
+            });
+            (Bindings::parse(&text), explicit)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
@@ -411,13 +416,34 @@ pub(super) fn load() -> Bindings {
             if let Err(e) = std::fs::write(&path, Bindings::template()) {
                 tracing::warn!(path = %path.display(), error = %e, "controls: the template was not written");
             }
-            Bindings::default()
+            (Bindings::default(), false)
         }
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "controls: not read");
-            Bindings::default()
+            (Bindings::default(), false)
         }
+    };
+    if !explicit_aim_toggle
+        && let Ok(val) = std::env::var("WINMAC_AIM_TOGGLE")
+        && let Some(parsed) = parse_env_switch(&val)
+    {
+        bindings.set_option("aim_toggle", parsed);
     }
+    bindings
+}
+
+fn parse_env_switch(raw: &str) -> Option<f32> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return None;
+    }
+    if v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") {
+        return Some(1.0);
+    }
+    if v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") {
+        return Some(0.0);
+    }
+    v.parse::<f32>().ok()
 }
 
 #[test]

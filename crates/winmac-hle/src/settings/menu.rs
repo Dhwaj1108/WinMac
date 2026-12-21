@@ -103,7 +103,7 @@ const KEY_LINES: &[(&str, &str)] = &[
     ("W A S D", "move; in a car W / S gas and brake, A / D steer"),
     ("Mouse", "look and aim; in a car the camera"),
     ("Left mouse", "shoot; with fists: punch, smash a window (as B)"),
-    ("Right mouse", "aim"),
+    ("Right click / Z", "aim (tap Right toggles if Trackpad aim is on)"),
     ("Space", "jump; in a car the handbrake"),
     ("B", "melee, climb, smash a window"),
     ("Shift", "sprint"),
