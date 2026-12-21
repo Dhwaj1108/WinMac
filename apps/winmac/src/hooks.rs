@@ -521,7 +521,8 @@ pub fn render_mode(base: usize, image_size: usize) {
 
 static FIRST_PERSON_SELECT: AtomicUsize = AtomicUsize::new(0);
 static FIRST_PERSON_STATE: AtomicUsize = AtomicUsize::new(0);
-static FIRST_PERSON_MODE_AT: AtomicUsize = AtomicUsize::new(0);
+static FIRST_PERSON_OFFSETS: std::sync::OnceLock<winmac_hle::firstperson::ViewOffsets> =
+    std::sync::OnceLock::new();
 
 extern "C" fn first_person_selecting() {
     // SAFETY: the title's own accessor, which takes no arguments, called on the camera thread
@@ -529,13 +530,11 @@ extern "C" fn first_person_selecting() {
     let state = unsafe {
         std::mem::transmute::<usize, extern "C" fn() -> usize>(FIRST_PERSON_STATE.load(Ordering::Acquire))
     }();
-    if state != 0 {
-        // SAFETY: the live object whose view mode the title's own test reads.
-        unsafe {
-            winmac_hle::firstperson::selecting(
-                (state + FIRST_PERSON_MODE_AT.load(Ordering::Acquire)) as *mut u32,
-            )
-        };
+    if state != 0
+        && let Some(off) = FIRST_PERSON_OFFSETS.get()
+    {
+        // SAFETY: the live object whose view mode, request, and vehicle fields the selector reads.
+        unsafe { winmac_hle::firstperson::selecting_view(state, off) };
     }
 }
 
@@ -673,7 +672,13 @@ pub fn first_person(base: usize) {
         return;
     }
     FIRST_PERSON_STATE.store(base + p.view_state, Ordering::Release);
-    FIRST_PERSON_MODE_AT.store(p.view_mode_at, Ordering::Release);
+    let _ = FIRST_PERSON_OFFSETS.set(winmac_hle::firstperson::ViewOffsets {
+        view_mode_at: p.view_mode_at,
+        request_at: p.request_at,
+        vehicle_mode_at: p.vehicle_mode_at,
+        forced_flag_at: p.forced_flag_at,
+        override_flag_at: p.override_flag_at,
+    });
     // SAFETY: verified entry bytes, idle image, hook preserves all registers and stack.
     match unsafe {
         winmac_loader::detour(

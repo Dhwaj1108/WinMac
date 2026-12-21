@@ -109,6 +109,14 @@ pub struct FirstPerson {
     pub view_state: usize,
     /// Offset of the `u32` view mode inside the view-state object.
     pub view_mode_at: usize,
+    /// Offset of the `i32` requested view mode inside the view-state object.
+    pub request_at: usize,
+    /// Offset of the `u32` follow-vehicle view mode inside the view-state object.
+    pub vehicle_mode_at: usize,
+    /// Offset of the `u8` forced-request flag inside the view-state object.
+    pub forced_flag_at: usize,
+    /// Offset of the `u8` override flag inside the view-state object.
+    pub override_flag_at: usize,
 }
 
 /// The darker vignette when aiming or moving fast (`aim_vignette`).
@@ -391,6 +399,10 @@ const HOOKS: Hooks = Hooks {
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+        request_at: 0xA8,
+        vehicle_mode_at: 0xB4,
+        forced_flag_at: 0xD6,
+        override_flag_at: 0xEC,
     }),
     aim_vignette: Some(AimVignette {
         guards: [
