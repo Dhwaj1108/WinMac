@@ -475,12 +475,13 @@ pub enum GraphicsPreset {
     Inspect,
     Cap,
     Shadows,
+    Visual,
     Low,
     UltraLow,
 }
 
 impl GraphicsPreset {
-    /// Parses `WINMAC_GRAPHICS_PRESET` (`inspect`, `cap`, `shadows`, `low`, or `ultralow`/`lowest`).
+    /// Parses `WINMAC_GRAPHICS_PRESET` (`inspect`, `cap`, `shadows`, `visual`/`balanced`, `low`, or `ultralow`/`lowest`).
     pub fn parse(raw: Option<&str>) -> Option<Self> {
         let value = raw?.trim();
         if value.eq_ignore_ascii_case("inspect") {
@@ -489,6 +490,8 @@ impl GraphicsPreset {
             Some(Self::Cap)
         } else if value.eq_ignore_ascii_case("shadows") {
             Some(Self::Shadows)
+        } else if value.eq_ignore_ascii_case("visual") || value.eq_ignore_ascii_case("balanced") {
+            Some(Self::Visual)
         } else if value.eq_ignore_ascii_case("low") {
             Some(Self::Low)
         } else if value.eq_ignore_ascii_case("ultralow") || value.eq_ignore_ascii_case("lowest") {
@@ -504,6 +507,7 @@ impl GraphicsPreset {
             Self::Inspect => "inspect",
             Self::Cap => "cap",
             Self::Shadows => "shadows",
+            Self::Visual => "visual",
             Self::Low => "low",
             Self::UltraLow => "ultralow",
         }
@@ -589,11 +593,54 @@ pub const ULTRALOW_EXTRA_OVERRIDES: &[SettingOverride] = &[
     SettingOverride { name: "small_cull", offset: 0x55c, value: PresetValue::F32(2.0) },
 ];
 
+/// Balanced visual/30 FPS Apple Silicon profile (`visual` / `balanced`):
+/// Cuts heavy shadow passes (dir/local/RT/soft/grass/particle/height), volumetrics, tessellation, POM,
+/// and mirror RT passes while keeping Series S lighting quality, decals, deepsurface, particles,
+/// and detail distance (`0.80`), with moderate sharpening (`0.45`) for crisp Retina upscaling.
+pub const VISUAL_BALANCED_OVERRIDES: &[SettingOverride] = &[
+    SettingOverride { name: "dir_shadows", offset: 0x4a0, value: PresetValue::I32(0) },
+    SettingOverride { name: "local_shadows", offset: 0x4b8, value: PresetValue::I32(0) },
+    SettingOverride { name: "dir_ss_shadows", offset: 0x50c, value: PresetValue::F32(0.0) },
+    SettingOverride { name: "rt_directional_shadows", offset: 0x588, value: PresetValue::I32(0) },
+    SettingOverride { name: "rt_local_shadows", offset: 0x58c, value: PresetValue::I32(0) },
+    SettingOverride { name: "rt_lod_light_shadows", offset: 0x590, value: PresetValue::Bool(false) },
+    SettingOverride { name: "rt_dynamic_shadows", offset: 0x591, value: PresetValue::Bool(false) },
+    SettingOverride { name: "shadow_alpha", offset: 0x59c, value: PresetValue::I32(0) },
+    SettingOverride { name: "shadow_soft_shadows", offset: 0x5ac, value: PresetValue::I32(0) },
+    SettingOverride { name: "shadow_grass_shadows", offset: 0x5a4, value: PresetValue::I32(0) },
+    SettingOverride { name: "shadow_long_shadows", offset: 0x5a8, value: PresetValue::Bool(false) },
+    SettingOverride { name: "shadow_particle_shadows", offset: 0x5a9, value: PresetValue::Bool(false) },
+    SettingOverride { name: "height_shadows", offset: 0x614, value: PresetValue::F32(0.0) },
+    SettingOverride { name: "gi", offset: 0x4a8, value: PresetValue::I32(0) },
+    SettingOverride { name: "mirror_quality", offset: 0x4bc, value: PresetValue::I32(0) },
+    SettingOverride { name: "reflections", offset: 0x4c4, value: PresetValue::I32(0) },
+    SettingOverride { name: "volumetrics", offset: 0x4d8, value: PresetValue::I32(0) },
+    SettingOverride { name: "hair_gpu_memory_budget", offset: 0x51c, value: PresetValue::I32(0) },
+    SettingOverride { name: "hair_simulation_quality", offset: 0x520, value: PresetValue::I32(0) },
+    SettingOverride { name: "texture_distance_all", offset: 0x528, value: PresetValue::F32(1.0) },
+    SettingOverride { name: "texture_streaming_quality", offset: 0x564, value: PresetValue::I32(0) },
+    SettingOverride { name: "vol_lighting", offset: 0x5e0, value: PresetValue::I32(0) },
+    SettingOverride { name: "vol_unclamped", offset: 0x5e8, value: PresetValue::Bool(false) },
+    SettingOverride { name: "sharpen", offset: 0x5b4, value: PresetValue::F32(0.45) },
+    SettingOverride { name: "ssro_samples", offset: 0x5b8, value: PresetValue::I32(1) },
+    SettingOverride { name: "tree_quality", offset: 0x5c8, value: PresetValue::I32(0) },
+    SettingOverride { name: "tree_tessellation_enabled", offset: 0x5cc, value: PresetValue::Bool(false) },
+    SettingOverride { name: "imposter_quality", offset: 0x5d0, value: PresetValue::I32(0) },
+    SettingOverride { name: "vehicle_hd_count", offset: 0x5dc, value: PresetValue::I32(0) },
+    SettingOverride { name: "water_tess", offset: 0x60c, value: PresetValue::I32(0) },
+    SettingOverride { name: "timecycle_quality", offset: 0x61c, value: PresetValue::I32(0) },
+    SettingOverride { name: "tessellation", offset: 0x4d0, value: PresetValue::I32(0) },
+    SettingOverride { name: "pom", offset: 0x584, value: PresetValue::I32(0) },
+    SettingOverride { name: "grass_lod", offset: 0x518, value: PresetValue::F32(0.55) },
+    SettingOverride { name: "detail_dist", offset: 0x524, value: PresetValue::F32(0.80) },
+];
+
 fn slices_for_preset(preset: GraphicsPreset) -> &'static [&'static [SettingOverride]] {
     match preset {
         GraphicsPreset::Inspect => &[],
         GraphicsPreset::Cap => &[CAP_PRESET_OVERRIDES],
         GraphicsPreset::Shadows => &[CAP_PRESET_OVERRIDES, SHADOW_PRESET_OVERRIDES],
+        GraphicsPreset::Visual => &[CAP_PRESET_OVERRIDES, VISUAL_BALANCED_OVERRIDES],
         GraphicsPreset::Low => &[CAP_PRESET_OVERRIDES, SHADOW_PRESET_OVERRIDES, LIGHTING_LOW_OVERRIDES],
         GraphicsPreset::UltraLow => &[CAP_PRESET_OVERRIDES, SHADOW_PRESET_OVERRIDES, LIGHTING_LOW_OVERRIDES, ULTRALOW_EXTRA_OVERRIDES],
     }
@@ -777,6 +824,22 @@ mod tests {
         let written_ultra = apply_preset_to_block(&mut block, GraphicsPreset::UltraLow);
         assert_eq!(written_ultra, low_count + ULTRALOW_EXTRA_OVERRIDES.len());
         assert_eq!(f32::from_le_bytes(block[0x518..0x51c].try_into().unwrap()), 0.25);
+
+        let mut visual_block = [0u8; SETTINGS_BLOCK_LEN];
+        visual_block[0x4a0..0x4a4].copy_from_slice(&1i32.to_le_bytes()); // dir_shadows
+        visual_block[0x4b4..0x4b8].copy_from_slice(&1i32.to_le_bytes()); // lighting_quality
+        visual_block[0x500..0x504].copy_from_slice(&2i32.to_le_bytes()); // decal_quality
+        visual_block[0x4c0..0x4c4].copy_from_slice(&1i32.to_le_bytes()); // particles
+        assert_eq!(GraphicsPreset::parse(Some("visual")), Some(GraphicsPreset::Visual));
+        assert_eq!(GraphicsPreset::parse(Some("balanced")), Some(GraphicsPreset::Visual));
+        let written_visual = apply_preset_to_block(&mut visual_block, GraphicsPreset::Visual);
+        assert_eq!(written_visual, CAP_PRESET_OVERRIDES.len() + VISUAL_BALANCED_OVERRIDES.len());
+        assert_eq!(i32::from_le_bytes(visual_block[0x4a0..0x4a4].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(visual_block[0x4b4..0x4b8].try_into().unwrap()), 1);
+        assert_eq!(i32::from_le_bytes(visual_block[0x500..0x504].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(visual_block[0x4c0..0x4c4].try_into().unwrap()), 1);
+        assert_eq!(visual_block[0x591], 0); // rt_dynamic_shadows off
+        assert_eq!(f32::from_le_bytes(visual_block[0x5b4..0x5b8].try_into().unwrap()), 0.45);
     }
 
     #[test]
