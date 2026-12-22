@@ -282,6 +282,26 @@ impl Pool {
         }
     }
 
+    pub(crate) fn clear_all(&self) -> (usize, u64) {
+        let mut dropped = Vec::new();
+        let mut bytes = 0u64;
+        for shard_lock in &self.shards {
+            let mut shard = shard_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !shard.map.is_empty() {
+                bytes = bytes.saturating_add(shard.bytes);
+                shard.bytes = 0;
+                shard.order.clear();
+                dropped.extend(shard.map.drain().map(|(_, (buf, _))| buf));
+            }
+        }
+        let entries = dropped.len();
+        drop(dropped);
+        if bytes > 0 {
+            self.counters.kept.fetch_sub(bytes, Relaxed);
+        }
+        (entries, bytes)
+    }
+
     pub(crate) fn note_mismatch(&self) {
         self.counters.mismatches.fetch_add(1, Relaxed);
     }
@@ -325,6 +345,23 @@ pub(crate) fn bcpack_pool() -> &'static Pool {
 pub(crate) fn zlib_pool() -> &'static Pool {
     static POOL: OnceLock<Pool> = OnceLock::new();
     POOL.get_or_init(|| Pool::new(zlib_budget_bytes()))
+}
+
+/// Drops cached DirectStorage decode buffers across enabled pools to reclaim RAM immediately.
+pub(crate) fn trim_caches() -> u64 {
+    let mut freed = 0u64;
+    if bcpack_on() {
+        let (_, b) = bcpack_pool().clear_all();
+        freed = freed.saturating_add(b);
+    }
+    if zlib_on() {
+        let (_, b) = zlib_pool().clear_all();
+        freed = freed.saturating_add(b);
+    }
+    if freed > 0 {
+        tracing::info!(freed_mb = freed >> 20, "dstorage memcache cleared on manual trim");
+    }
+    freed
 }
 
 #[cfg(test)]
@@ -390,5 +427,9 @@ mod tests {
         assert_eq!(pool.get(&same_shard[2]).as_deref(), Some(&[3u8; 32][..]));
         assert_eq!(pool.counters.evicted.load(Relaxed), 1);
         assert_eq!(pool.counters.kept.load(Relaxed), 64);
+        let (cleared_entries, cleared_bytes) = pool.clear_all();
+        assert_eq!(cleared_entries, 2);
+        assert_eq!(cleared_bytes, 64);
+        assert_eq!(pool.counters.kept.load(Relaxed), 0);
     }
 }

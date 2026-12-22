@@ -628,6 +628,12 @@ fn evict_remade() {
     drop(dropped);
 }
 
+static FORCE_EVICT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_force_evict() {
+    FORCE_EVICT.store(true, Ordering::Release);
+}
+
 /// Evicts cold, unreferenced non-target `MetalTexture`s (`live_slots == 0`) from
 /// `TEXTURES`, releasing their backing slots in `tex_heaps` back to Metal.
 ///
@@ -686,22 +692,26 @@ pub(crate) fn evict_unused(frame: u64) {
     }
     // What the governor asks to be let go: the bytes past its target (0: at or under it, or off).
     let over = super::governor::over();
-    if over > 0 {
-        super::governor::scanned(cands.is_empty());
+    let forced = FORCE_EVICT.swap(false, Ordering::AcqRel);
+    if over > 0 || forced {
+        if over > 0 {
+            super::governor::scanned(cands.is_empty());
+        }
         trim_staging_pools(frame);
         crate::list::metal::trim_rect_arenas(frame);
         crate::texback::trim_metal_free(frame);
     }
     const MAX_EVICT_PER_PASS: usize = 256;
-    let fixed = unused_b > UNUSED_HIGH || live_b + unused_b > TOTAL_HIGH;
+    let fixed = forced || unused_b > UNUSED_HIGH || live_b + unused_b > TOTAL_HIGH;
     if (fixed || over > 0) && !cands.is_empty() {
         cands.sort_unstable_by_key(|&(lu, _, _, _)| lu);
         let mut rem_unused = unused_b;
         // Let go so far, and of that what the thresholds alone would have kept.
         let (mut gone_b, mut for_target) = (0u64, [0u64; 2]);
         let mut evicted = Vec::new();
+        let target_rem = if forced { 0 } else { UNUSED_LOW };
         for (_, k, mem, sz) in cands {
-            let fixed_done = !fixed || (rem_unused <= UNUSED_LOW && live_b + rem_unused <= TOTAL_HIGH);
+            let fixed_done = !fixed || (rem_unused <= target_rem && live_b + rem_unused <= TOTAL_HIGH);
             if (fixed_done && gone_b >= over) || evicted.len() >= MAX_EVICT_PER_PASS {
                 break;
             }

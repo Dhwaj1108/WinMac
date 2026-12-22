@@ -58,6 +58,15 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match (pick, self.def.target) {
             (_, Target::TestSpeaker) => "Play chime".to_owned(),
+            (_, Target::TrimGpu) => "Trim now".to_owned(),
+            (_, Target::BoostStream) => "Restore stream".to_owned(),
+            (_, Target::CoolToggle) => {
+                if current_fps_limit() == Some(24) {
+                    "Cool 24 (Go 30)".to_owned()
+                } else {
+                    "Go 24 (Cool mode)".to_owned()
+                }
+            }
             (Some(i), _) => self.def.choices[i].text.to_owned(),
             (None, Target::DualSense(control)) => {
                 let value = f64::from(control.launch_value());
@@ -78,7 +87,13 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
     use options::Control as C;
     let env = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     let raw = match def.target {
-        Target::DualSense(_) | Target::TestSpeaker | Target::StickSensitivity(_) | Target::StickCurve(_) => return None,
+        Target::DualSense(_)
+        | Target::TestSpeaker
+        | Target::TrimGpu
+        | Target::BoostStream
+        | Target::CoolToggle
+        | Target::StickSensitivity(_)
+        | Target::StickCurve(_) => return None,
         Target::Upscaler => env("WINMAC_FIDELITYFX_METALFX")?,
         Target::FrameGeneration => env("WINMAC_METALFX_FG")?,
         Target::FrameGenerationClean => env("WINMAC_METALFX_FG_CLEAN")?,
@@ -179,7 +194,7 @@ fn ours(target: Target, value: Option<f64>) {
     use winmac_gpu::live::{self, Live};
     let number = value.map(|v| v as u32);
     match target {
-        Target::TestSpeaker => {}
+        Target::TestSpeaker | Target::TrimGpu | Target::BoostStream | Target::CoolToggle => {}
         Target::Upscaler => UPSCALER.store(number.unwrap_or(AS_ENVIRONMENT), Ordering::Relaxed),
         Target::FrameGeneration => live::ask(Live::FrameGeneration, number),
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
@@ -348,6 +363,26 @@ fn ours_status(target: Target) -> String {
             "Map navigation is off for this launch. Click and swipes still work.".to_owned()
         }
         Target::DualSense(_) => String::new(),
+        Target::TrimGpu => {
+            let (gpu_mb, target_mb, _, _) = winmac_gpu::memory_snapshot();
+            if target_mb > 0 {
+                format!("Metal {:.2} / {:.2} GB used. Press Enter to trim.", gpu_mb as f64 / 1024.0, target_mb as f64 / 1024.0)
+            } else {
+                "Press Enter to free cold textures, mips and DirectStorage cache.".to_owned()
+            }
+        }
+        Target::BoostStream => {
+            let (_, _, s_used, s_budget) = winmac_gpu::memory_snapshot();
+            if s_budget > 0 {
+                format!("Stream pool {s_used} / {s_budget} MB. Press Enter to boost.")
+            } else {
+                "Press Enter to restore stream pool budget and crisp LODs.".to_owned()
+            }
+        }
+        Target::CoolToggle => match current_fps_limit() {
+            Some(fps) => format!("Current target limit: {fps} FPS. Press Enter to switch."),
+            None => "Current limit: title default. Press Enter for Cool 24 FPS.".to_owned(),
+        },
         Target::FrameCounter => String::new(),
     }
 }
@@ -484,7 +519,171 @@ pub fn load(path: PathBuf, drawn: bool) {
         }
     );
     opts.push(Opt { def: &options::TEST_SPEAKER, wanted: None });
+    opts.push(Opt { def: &options::TRIM_GPU, wanted: None });
+    opts.push(Opt { def: &options::BOOST_STREAM, wanted: None });
+    opts.push(Opt { def: &options::COOL_TOGGLE, wanted: None });
+    let ipc_path = path.clone();
     *state() = Some(State { path, file, opts, menu: menu::Menu::default(), drawn });
+    start_live_ipc(ipc_path);
+}
+
+fn current_fps_limit() -> Option<u32> {
+    let fps = FRAME_RATE.load(Ordering::Acquire);
+    if fps != 0 { Some(fps) } else { frame_rate_env() }
+}
+
+fn run_trim_gpu() -> String {
+    let ds_bytes = crate::modules::dscache::trim_caches();
+    let ds_mb = ds_bytes >> 20;
+    let gpu_msg = winmac_gpu::trim_gpu_memory();
+    if ds_mb > 0 {
+        format!("Freed {ds_mb} MB DS cache. {gpu_msg}")
+    } else {
+        gpu_msg
+    }
+}
+
+fn run_boost_textures() -> String {
+    let ds_mb = crate::modules::dscache::trim_caches() >> 20;
+    let msg = winmac_gpu::boost_texture_streaming();
+    if ds_mb > 0 {
+        format!("Freed {ds_mb} MB DS cache. {msg}")
+    } else {
+        msg
+    }
+}
+
+fn set_option_by_value(s: &mut State, key: &str, wanted_text: &str) -> bool {
+    let Some(o) = s.opts.iter().position(|o| o.def.key == key) else {
+        return false;
+    };
+    let Some(pick) = parse(s.opts[o].def, wanted_text) else {
+        return false;
+    };
+    menu::change(s, o, pick);
+    true
+}
+
+fn toggle_cool_mode(s: &mut State) -> String {
+    let is_cool = current_fps_limit() == Some(24);
+    if is_cool {
+        set_option_by_value(s, "frame_rate", "30");
+        "Balanced 30 FPS mode enabled.".to_owned()
+    } else {
+        set_option_by_value(s, "frame_rate", "24");
+        set_option_by_value(s, "frame_generation", "off");
+        "Cool mode active (24 FPS, FG off) to reduce Mac heat.".to_owned()
+    }
+}
+
+fn apply_live_command_line(s: Option<&mut State>, cmd: &str) -> String {
+    let cmd = cmd.trim();
+    if cmd.is_empty() || cmd.starts_with('#') {
+        return String::new();
+    }
+    match cmd {
+        "trim_gpu" | "trim_ram" => run_trim_gpu(),
+        "boost_textures" => run_boost_textures(),
+        "cool" | "cool=1" => {
+            if let Some(st) = s {
+                set_option_by_value(st, "frame_rate", "24");
+                set_option_by_value(st, "frame_generation", "off");
+                "Cool mode active (24 FPS, FG off).".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        "cool=0" | "performance" => {
+            if let Some(st) = s {
+                set_option_by_value(st, "frame_rate", "30");
+                "Balanced 30 FPS mode active.".to_owned()
+            } else {
+                String::new()
+            }
+        }
+        _ => {
+            if let Some((k, v)) = cmd.split_once('=')
+                && let Some(st) = s
+            {
+                let key = match k.trim() {
+                    "fps" => "frame_rate",
+                    "fg" => "frame_generation",
+                    "fps_overlay" => "frame_counter",
+                    "filter" => "present_filter",
+                    other => other,
+                };
+                let val = match (key, v.trim()) {
+                    ("frame_generation" | "frame_counter", "0") => "off",
+                    ("frame_generation" | "frame_counter", "1") => "on",
+                    (_, raw) => raw,
+                };
+                if set_option_by_value(st, key, val) {
+                    format!("Set {key} = {val}")
+                } else {
+                    format!("Ignored {key} = {val}")
+                }
+            } else {
+                format!("Unknown command: {cmd}")
+            }
+        }
+    }
+}
+
+fn write_live_status(status_path: &Path, last_action: &str) {
+    use std::io::Write as _;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (gpu_used_mb, gpu_target_mb, stream_used_mb, stream_budget_mb) = winmac_gpu::memory_snapshot();
+    let fps_cap = current_fps_limit().unwrap_or(0);
+    let body = format!(
+        "pid={}\nupdated={now}\nfps_cap={fps_cap}\ngpu_used_mb={gpu_used_mb}\ngpu_target_mb={gpu_target_mb}\nstream_used_mb={stream_used_mb}\nstream_budget_mb={stream_budget_mb}\nlast_action={last_action}\n",
+        std::process::id()
+    );
+    let tmp = status_path.with_extension(format!("txt.{}.tmp", std::process::id()));
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)
+        && f.write_all(body.as_bytes()).is_ok()
+    {
+        drop(f);
+        let _ = std::fs::rename(&tmp, status_path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn start_live_ipc(settings_path: PathBuf) {
+    if settings_path.as_os_str().is_empty() {
+        return;
+    }
+    let Some(dir) = settings_path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let cmd_path = dir.join("live-cmd.txt");
+    let status_path = dir.join("live-status.txt");
+    let _ = std::thread::Builder::new().name("winmac-live-ipc".into()).spawn(move || {
+        let mut last_action = String::from("Ready");
+        let mut ticks = 0u32;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            ticks = ticks.wrapping_add(1);
+            let mut ran_cmd = false;
+            if let Ok(bytes) = winmac_gpu::read_file(&cmd_path) {
+                let _ = std::fs::remove_file(&cmd_path);
+                let text = String::from_utf8_lossy(&bytes);
+                for line in text.lines() {
+                    let mut guard = state();
+                    let msg = apply_live_command_line(guard.as_mut(), line);
+                    if !msg.is_empty() {
+                        last_action = msg;
+                        ran_cmd = true;
+                    }
+                }
+            }
+            if ran_cmd || ticks % 4 == 0 {
+                write_live_status(&status_path, &last_action);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -542,6 +741,27 @@ mod persist_tests {
         let target_val = parsed.entries().find(|e| e.key == target.key).map(|e| e.value);
         assert_eq!(other_val, Some(other.choices[0].text));
         assert_eq!(target_val, Some(target.choices[0].text));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn live_ipc_command_parses_presets_and_settings() {
+        let path = temp_settings_path("ipc");
+        std::fs::write(&path, file::default_text()).unwrap();
+        let mut s = State {
+            path: path.clone(),
+            file: file::File::parse(&file::default_text()),
+            opts: SETTINGS.iter().map(|def| Opt { def, wanted: None }).collect(),
+            menu: menu::Menu::default(),
+            drawn: true,
+        };
+        assert_eq!(apply_live_command_line(Some(&mut s), "cool=1"), "Cool mode active (24 FPS, FG off).");
+        assert_eq!(FRAME_RATE.load(Ordering::Acquire), 24);
+        assert_eq!(apply_live_command_line(Some(&mut s), "fps=30"), "Set frame_rate = 30");
+        assert_eq!(FRAME_RATE.load(Ordering::Acquire), 30);
+        assert!(!apply_live_command_line(Some(&mut s), "trim_gpu").is_empty());
+        assert!(!apply_live_command_line(Some(&mut s), "boost_textures").is_empty());
+        FRAME_RATE.store(0, Ordering::Release);
         let _ = std::fs::remove_file(&path);
     }
 }

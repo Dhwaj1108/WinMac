@@ -141,6 +141,12 @@ final class Session: ObservableObject {
         run(settings.process(root: root, prepareRecent: prepareRecent, prewarmMode: prewarmMode), setup: false)
     }
 
+    func stop() {
+        guard running, let task else { return }
+        task.terminate()
+        status = "Stopping…"
+    }
+
     func setup() {
         guard !running else { return }
         run(Settings.setupProcess(root: root, dmg: dmg), setup: true)

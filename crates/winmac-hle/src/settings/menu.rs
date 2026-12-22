@@ -477,6 +477,12 @@ fn act_on(s: &mut State, act: u32) {
             } else if winmac_gpu::dualsense::speaker_status() == 4 {
                 s.menu.note = Some("Speaker busy. Wait a moment and try again.".into());
             }
+        } else if s.opts[o].def.target == Target::TrimGpu {
+            s.menu.note = Some(super::run_trim_gpu());
+        } else if s.opts[o].def.target == Target::BoostStream {
+            s.menu.note = Some(super::run_boost_textures());
+        } else if s.opts[o].def.target == Target::CoolToggle {
+            s.menu.note = Some(super::toggle_cool_mode(s));
         } else {
             s.menu.edit = Some(index(s.opts[o].wanted));
         }
@@ -917,7 +923,12 @@ mod page_tests {
 
     #[test]
     fn labels_and_edit_values_fit_on_every_page() {
-        for def in SETTINGS.iter().chain([&super::super::options::TEST_SPEAKER]) {
+        for def in SETTINGS.iter().chain([
+            &super::super::options::TEST_SPEAKER,
+            &super::super::options::TRIM_GPU,
+            &super::super::options::BOOST_STREAM,
+            &super::super::options::COOL_TOGGLE,
+        ]) {
             let at = value_at(def.page);
             assert!(def.label.len() < (at - LABEL_AT) as usize, "{}", def.label);
             let opt = Opt { def, wanted: None };

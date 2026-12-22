@@ -172,6 +172,21 @@ fn needs_pass(frame: u64, over: bool, asked: bool, empty: bool) -> bool {
 
 /// A texture made since the last look took the use past the target.
 static ASKED_PASS: AtomicBool = AtomicBool::new(false);
+/// One-shot manual GPU memory trim requested from the UI / settings menu.
+static MANUAL_TRIM: AtomicBool = AtomicBool::new(false);
+
+/// Requests an immediate eviction + empty-heap prune pass on the next frame,
+/// regardless of whether the device is currently over `target`.
+pub(crate) fn request_manual_trim() {
+    super::texture::request_force_evict();
+    ASKED_PASS.store(true, Relaxed);
+    MANUAL_TRIM.store(true, Relaxed);
+}
+
+/// Consumes and reports whether a one-shot manual trim was requested.
+pub(crate) fn take_manual_trim() -> bool {
+    MANUAL_TRIM.swap(false, Relaxed)
+}
 
 /// The figures of the last look; `None` before the first, and with the
 /// governor off.
@@ -249,8 +264,12 @@ pub(crate) fn look(frame: u64) -> bool {
     let Some(m) = super::metal() else { return false };
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     let due = said.at.is_none_or(|at| at.elapsed() >= LINE_EVERY);
-    // The target as the last look had it: the bridge gives empty heaps back above it.
-    let target = figures().map_or(0, |f| f.target());
+    let target = if MANUAL_TRIM.load(Relaxed) {
+        // Non-zero low target tells the bridge to return every empty Metal heap at once.
+        1
+    } else {
+        figures().map_or(0, |f| f.target())
+    };
     let memory = m.memory(target, due);
     if memory.working_set == 0 {
         return false;
@@ -261,6 +280,7 @@ pub(crate) fn look(frame: u64) -> bool {
     let f = Figures::new(memory.working_set, memory.allocated, asked());
     said.peak = said.peak.max(f.used);
     add(LOOKS, 1);
+    let manual = take_manual_trim();
     let over_bytes = f.over(0);
     let over = over_bytes > 0;
     if over {
@@ -278,7 +298,7 @@ pub(crate) fn look(frame: u64) -> bool {
         crate::mips::trim_for_pressure(f.target(), over_bytes);
     }
     crate::pager::adjust_budget_for_headroom(frame, f.used, f.target());
-    let pass = needs_pass(frame, over, ASKED_PASS.load(Relaxed), NO_COLD_TEXTURES.load(Relaxed));
+    let pass = manual || needs_pass(frame, over, ASKED_PASS.load(Relaxed), NO_COLD_TEXTURES.load(Relaxed));
     if pass {
         ASKED_PASS.store(false, Relaxed);
         add(PASSES, 1);

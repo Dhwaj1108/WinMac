@@ -559,6 +559,60 @@ pub fn promote_current_thread_qos(realtime: bool) -> (bool, i32, i64, i64) {
     metal::bridge::promote_current_thread_qos(realtime)
 }
 
+/// Queues an immediate Metal texture/heap/staging eviction pass and clears
+/// cached kept mips to reclaim GPU and unified memory without restarting.
+pub fn trim_gpu_memory() -> String {
+    #[cfg(windows)]
+    {
+        let (before_mips, freed_mips) = mips::trim_now(0);
+        metal::governor::request_manual_trim();
+        let snap = memory_snapshot();
+        format!(
+            "Freed {freed_mips} MB kept mips (of {before_mips} MB); Metal texture & heap trim queued (GPU {:.1} GB).",
+            snap.0 as f64 / 1024.0
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        "GPU trim queued.".to_owned()
+    }
+}
+
+/// Restores the title's stream pool budget to its launch baseline and trims
+/// cold caches so nearby textures/LODs stream back in cleanly.
+pub fn boost_texture_streaming() -> String {
+    #[cfg(windows)]
+    {
+        let (_, freed_mips) = mips::trim_now(50);
+        metal::governor::request_manual_trim();
+        if let Some((was_mb, base_mb)) = pager::restore_budget() {
+            return format!(
+                "Stream budget: {was_mb} -> {base_mb} MB (freed {freed_mips} MB mips, heap prune queued)."
+            );
+        }
+        format!("Texture trim queued ({freed_mips} MB mips freed).")
+    }
+    #[cfg(not(windows))]
+    {
+        "Texture streaming boost queued.".to_owned()
+    }
+}
+
+/// Returns `(device_used_mb, device_target_mb, stream_used_mb, stream_budget_mb)`.
+pub fn memory_snapshot() -> (u64, u64, u64, u64) {
+    #[cfg(windows)]
+    {
+        let (dev_used, dev_target) = metal::governor::figures()
+            .map_or((0, 0), |f| (f.used >> 20, f.target() >> 20));
+        let (stream_used, stream_budget) = pager::stream_pool_mb().unwrap_or((0, 0));
+        (dev_used, dev_target, stream_used, stream_budget)
+    }
+    #[cfg(not(windows))]
+    {
+        (0, 0, 0, 0)
+    }
+}
+
 #[cfg(test)]
 mod read_file_tests {
     #[test]

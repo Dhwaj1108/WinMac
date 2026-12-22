@@ -1764,6 +1764,35 @@ pub(crate) fn trim_for_pressure(target: u64, over: u64) {
     }
 }
 
+/// Immediately drops kept mip textures down to `keep_pct`% of their current
+/// size (`0` clears the kept cache completely) for manual GPU memory trims.
+/// Returns `(before_mb, freed_mb)`.
+#[cfg(windows)]
+pub fn trim_now(keep_pct: u64) -> (u64, u64) {
+    let mut guard = match MIPS.write() {
+        Ok(guard) => guard,
+        Err(error) => error.into_inner(),
+    };
+    let Some(m) = guard.as_mut() else {
+        return (0, 0);
+    };
+    let before = m.store.kept_bytes;
+    if before == 0 {
+        return (0, 0);
+    }
+    let frame = crate::frame::current();
+    m.store.looked = Some(frame);
+    let target = (before.saturating_mul(keep_pct.min(100)) / 100) & !0xFFF;
+    m.store.limit = target;
+    m.store.trim_to_limit(frame);
+    sync_kept_bytes(m);
+    let freed = before.saturating_sub(m.store.kept_bytes);
+    if freed > 0 {
+        tracing::info!(before_mb = before >> 20, freed_mb = freed >> 20, "kept mip levels: manual UI trim released cached mips");
+    }
+    (before >> 20, freed >> 20)
+}
+
 /// The store's look at the card's memory once a drain
 /// (`crate::metal::mipcard::drain`).
 pub(crate) fn submission() {

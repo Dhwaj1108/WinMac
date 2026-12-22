@@ -4,10 +4,15 @@ import SwiftUI
 struct WinMacApp: App {
     @StateObject private var session = Session()
     @StateObject private var updater = Updater()
+    @StateObject private var sys = SystemControls()
     var body: some Scene {
         Window("WinMac", id: "main") {
-            Launcher(s: session, updater: updater)
-                .onAppear { if !session.profile.isolated { updater.check() } }
+            Launcher(s: session, updater: updater, sys: sys)
+                .onAppear {
+                    if !session.profile.isolated { updater.check() }
+                    sys.startMonitoring(savesFolder: session.savesFolder)
+                }
+                .onChange(of: session.savesFolder) { _, next in sys.savesFolder = next }
                 .frame(minWidth: 870, minHeight: 640)
                 .preferredColorScheme(.dark).tint(mint)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.cleanUp() }
@@ -23,6 +28,14 @@ struct WinMacApp: App {
                 }.disabled(updater.checking || updater.installing)
             }
         }
+        MenuBarExtra("WinMac Controls", systemImage: "gauge.with.dots.needle.50percent") {
+            MenuBarControlsView(sys: sys, session: session) {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first { $0.title == "WinMac" }?.makeKeyAndOrderFront(nil)
+            }
+            .preferredColorScheme(.dark).tint(mint)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -48,6 +61,7 @@ enum Page: String, CaseIterable {
 struct Launcher: View {
     @ObservedObject var s: Session
     @ObservedObject var updater: Updater
+    @ObservedObject var sys: SystemControls
     @State private var page = Page.play
     @State private var warn = false
     @State private var reset = false
@@ -177,7 +191,9 @@ struct Launcher: View {
                         case .controls:
                             Controls(settings: s.settings)
                             options(inputOptions.filter { opt in s.settings.active.contains { $0.id == opt.id } })
-                        case .performance: options(memoryOptions)
+                        case .performance:
+                            QuickControlsDeck(sys: sys, session: s, compact: true)
+                            options(memoryOptions)
                         case .presets: CommunityPresets(s: s)
                         case .system: system
                         case .session: session
@@ -282,8 +298,10 @@ struct Launcher: View {
                               systemImage: s.running ? "waveform" : s.settings.exe.isEmpty ? "folder.fill" : "play.fill")
                     }.buttonStyle(Primary())
                     if !s.settings.exe.isEmpty { Button("Change game") { s.choose("exe") }.buttonStyle(.plain) }
+                    if s.running { Button("Stop", role: .destructive) { s.stop() }.buttonStyle(.bordered) }
                 }.padding(.top, 6)
             }.padding(26).frame(maxWidth: .infinity, alignment: .leading).background(Skyline()).clipShape(RoundedRectangle(cornerRadius: 18))
+            QuickControlsDeck(sys: sys, session: s)
             if s.settings.values["WINMAC_SETTINGS_MENU"] != "0" {
                 Label("Press F10 (or fn + F10) in game to change quick settings.", systemImage: "keyboard")
                     .foregroundStyle(mint)
@@ -357,10 +375,14 @@ struct Launcher: View {
 
     var session: some View {
         Group {
+            QuickControlsDeck(sys: sys, session: s, compact: true)
             Panel {
                 HStack {
                     Text(s.status).font(.title3.bold())
                     Spacer()
+                    if s.running {
+                        Button("Stop Game", role: .destructive) { s.stop() }.buttonStyle(.bordered)
+                    }
                     if let log = s.log {
                         Button("Show log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
                     }

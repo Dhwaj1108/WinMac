@@ -48,6 +48,9 @@ pub enum Target {
     /// Options for the native Apple GameController route.
     DualSense(Feedback),
     TestSpeaker,
+    TrimGpu,
+    BoostStream,
+    CoolToggle,
 }
 
 /// Which physical thumbstick a response curve setting applies to.
@@ -210,7 +213,7 @@ pub const SETTINGS: &[Setting] = &[
         about: "The most frames a second the title makes. It is the title's own setting, so the world keeps its speed at any limit (physics, driving and animation follow it). Set it only as high as your Mac holds steadily.",
         target: Target::FrameRate,
         choices: &[
-            c("20", 20.0), c("25", 25.0), c("30", 30.0), c("35", 35.0), c("40", 40.0), c("45", 45.0),
+            c("20", 20.0), c("24", 24.0), c("25", 25.0), c("28", 28.0), c("30", 30.0), c("35", 35.0), c("40", 40.0), c("45", 45.0),
             c("50", 50.0), c("55", 55.0), c("60", 60.0), c("72", 72.0), c("90", 90.0), c("120", 120.0),
         ],
         when: When::Now,
@@ -581,6 +584,36 @@ pub(super) static TEST_SPEAKER: Setting = Setting {
     label: "Test speaker",
     about: "Enable Controller speaker and USB playback. Leave the pad jack empty. Press Cross or Enter for two notes even with Police scanner off.",
     target: Target::TestSpeaker,
+    choices: &[],
+    when: When::Now,
+};
+
+pub(super) static TRIM_GPU: Setting = Setting {
+    key: "",
+    page: Page::Picture,
+    label: "Free GPU & cache memory",
+    about: "Evicts unused Metal textures, kept mips, empty heaps and DirectStorage buffers to reclaim RAM and GPU headroom now.",
+    target: Target::TrimGpu,
+    choices: &[],
+    when: When::Now,
+};
+
+pub(super) static BOOST_STREAM: Setting = Setting {
+    key: "",
+    page: Page::Picture,
+    label: "Fix blurry textures / LOD",
+    about: "Restores the stream pool budget to full launch size and evicts stale mips to load crisp buildings and world textures.",
+    target: Target::BoostStream,
+    choices: &[],
+    when: When::Now,
+};
+
+pub(super) static COOL_TOGGLE: Setting = Setting {
+    key: "",
+    page: Page::Picture,
+    label: "Cooldown / temp mode",
+    about: "Switches live between Cool Mode (24 FPS, FG off) to lower Mac heat and 30 FPS balanced gameplay.",
+    target: Target::CoolToggle,
     choices: &[],
     when: When::Now,
 };
