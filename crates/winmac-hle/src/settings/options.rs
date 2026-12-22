@@ -379,7 +379,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "flying",
         page: Page::Controls,
         label: "Fly the plane with",
-        about: "mouse: pull it down to climb, push to dive, sideways to roll; Alt held looks around; I J K L do nothing. keys: I J K L fly and move the camera.",
+        about: "mouse: pull it down to climb, push to dive, sideways to roll; Alt held looks around; Arrow keys still tilt. keys: Arrow keys or I J K L fly while mouse looks around.",
         target: Target::Control(Control::FlightMouse),
         choices: &[c("keys", 0.0), c("mouse", 1.0)],
         when: When::Now,

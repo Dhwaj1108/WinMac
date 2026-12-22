@@ -842,6 +842,22 @@ mod tests {
     }
 
     #[test]
+    fn arrow_keys_and_wasd_fly_without_trackpad() {
+        let mut play = Play { bindings: Bindings::parse("flight_mouse = 0"), ..Default::default() };
+        // Arrow Up pitches nose forward (left_y = +1.0), Arrow Right banks right (left_x = +1.0),
+        // W climbs (right_trigger = 1.0), and D yaws right (B), without hijacking phone dpad or mouse look.
+        let (pad, look) = play.apply(PadState::default(), &[b'W', b'D', 0x26, 0x27], PILOT, (15.0, -8.0), 0);
+        assert_eq!((pad.right_trigger, pad.left_x, pad.left_y, pad.buttons), (1.0, 1.0, 1.0, B));
+        assert!(!look.paused);
+        // Arrow Down pulls nose up (-1.0), Arrow Left banks left (-1.0), S descends (left_trigger = 1.0), A yaws left (X).
+        let (pad, _) = play.apply(PadState::default(), &[b'S', b'A', 0x28, 0x25], PILOT, (0.0, 0.0), 100);
+        assert_eq!((pad.left_trigger, pad.left_x, pad.left_y, pad.buttons), (1.0, -1.0, -1.0, X));
+        // Even with default flight_mouse = 1, Arrow keys still fly (unlike IJKL which remain mouse-mode blocked).
+        let pad = poll(&[0x26, 0x25], PILOT).0;
+        assert_eq!((pad.left_x, pad.left_y), (-1.0, 1.0));
+    }
+
+    #[test]
     fn arrows_navigate_the_phone_without_driving() {
         for (key, direction) in [(0x25, LEFT), (0x26, UP), (0x27, RIGHT), (0x28, DOWN)] {
             for title in [FOOT, WHEEL] {

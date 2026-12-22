@@ -395,19 +395,33 @@ impl Watcher {
     }
 }
 
+fn has_explicit_option(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let active = line.split(';').next().unwrap_or("").trim();
+        active.starts_with(name) && active.contains('=')
+    })
+}
+
+fn apply_env_option_switch(bindings: &mut Bindings, explicit: bool, option: &str, env_var: &str) {
+    if !explicit
+        && let Ok(val) = std::env::var(env_var)
+        && let Some(parsed) = parse_env_switch(&val)
+    {
+        bindings.set_option(option, parsed);
+    }
+}
+
 /// Reads the file, writing the template when there is none.
 pub(super) fn load() -> Bindings {
     let Some(path) = path() else {
         return Bindings::default();
     };
-    let (mut bindings, explicit_aim_toggle) = match std::fs::read_to_string(&path) {
+    let (mut bindings, explicit_aim_toggle, explicit_flight_mouse) = match std::fs::read_to_string(&path) {
         Ok(text) => {
             tracing::info!(path = %path.display(), "controls: read");
-            let explicit = text.lines().any(|line| {
-                let active = line.split(';').next().unwrap_or("").trim();
-                active.starts_with("aim_toggle") && active.contains('=')
-            });
-            (Bindings::parse(&text), explicit)
+            let aim = has_explicit_option(&text, "aim_toggle");
+            let flight = has_explicit_option(&text, "flight_mouse");
+            (Bindings::parse(&text), aim, flight)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Some(parent) = path.parent() {
@@ -416,19 +430,15 @@ pub(super) fn load() -> Bindings {
             if let Err(e) = std::fs::write(&path, Bindings::template()) {
                 tracing::warn!(path = %path.display(), error = %e, "controls: the template was not written");
             }
-            (Bindings::default(), false)
+            (Bindings::default(), false, false)
         }
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "controls: not read");
-            (Bindings::default(), false)
+            (Bindings::default(), false, false)
         }
     };
-    if !explicit_aim_toggle
-        && let Ok(val) = std::env::var("WINMAC_AIM_TOGGLE")
-        && let Some(parsed) = parse_env_switch(&val)
-    {
-        bindings.set_option("aim_toggle", parsed);
-    }
+    apply_env_option_switch(&mut bindings, explicit_aim_toggle, "aim_toggle", "WINMAC_AIM_TOGGLE");
+    apply_env_option_switch(&mut bindings, explicit_flight_mouse, "flight_mouse", "WINMAC_FLIGHT_MOUSE");
     bindings
 }
 

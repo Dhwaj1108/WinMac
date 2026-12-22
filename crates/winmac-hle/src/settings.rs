@@ -107,6 +107,8 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
         Target::Control(C::MouseSpeed) => env("WINMAC_MOUSE_SENS").unwrap_or_else(|| "1".to_owned()),
         Target::Control(C::AimToggle) => env("WINMAC_AIM_TOGGLE")
             .or_else(|| crate::modules::gameinput::controls_option("aim_toggle").map(|v| v.to_string()))?,
+        Target::Control(C::FlightMouse) => env("WINMAC_FLIGHT_MOUSE")
+            .or_else(|| crate::modules::gameinput::controls_option("flight_mouse").map(|v| v.to_string()))?,
         Target::Control(control) => {
             let name = match control {
                 C::AimSpeed => "ads_sensitivity",
@@ -115,9 +117,8 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
                 C::WheelInvert => "wheel_invert",
                 C::KeyboardDriving => "keyboard_driving",
                 C::AutoCenter => "vehicle_auto_center",
-                C::FlightMouse => "flight_mouse",
                 C::ClickFights => "lmb_melee",
-                C::MouseSpeed | C::AimToggle => return None,
+                C::MouseSpeed | C::AimToggle | C::FlightMouse => return None,
             };
             crate::modules::gameinput::controls_option(name)?.to_string()
         }
