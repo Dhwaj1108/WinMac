@@ -228,16 +228,30 @@ fn record_base_budgets(t: &Title, current: u64) {
     BUDGET_BASE.store(current, Ordering::Release);
 }
 
-/// Returns whether elastic stream-pool headroom scaling is enabled
-/// (`WINMAC_ELASTIC_BUDGET=0` disables it).
-fn elastic_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("WINMAC_ELASTIC_BUDGET").as_deref() != Ok("0"))
+#[cfg(any(windows, test))]
+const ELASTIC_SHRINK_DEADBAND: u64 = 64 << 20;
+#[cfg(any(windows, test))]
+const ELASTIC_SHRINK_STEP: u64 = 32 << 20;
+#[cfg(any(windows, test))]
+const ELASTIC_GROW_STEP: u64 = 32 << 20;
+#[cfg(any(windows, test))]
+const ELASTIC_GROW_HEADROOM: u64 = 64 << 20;
+#[cfg(any(windows, test))]
+const ELASTIC_LIVE_CUSHION: u64 = 128 << 20;
+
+#[cfg(windows)]
+fn elastic_budget_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("WINMAC_ELASTIC_STREAM_BUDGET").as_deref() != Ok("0")
+            && std::env::var("WINMAC_ELASTIC_BUDGET").as_deref() != Ok("0")
+    })
 }
 
 /// Optional explicit floor in bytes from `WINMAC_ELASTIC_MIN_MB` (`0` = automatic).
+#[cfg(windows)]
 fn elastic_min_override() -> u64 {
-    static MIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static MIN: OnceLock<u64> = OnceLock::new();
     *MIN.get_or_init(|| {
         std::env::var("WINMAC_ELASTIC_MIN_MB")
             .ok()
@@ -246,38 +260,47 @@ fn elastic_min_override() -> u64 {
     })
 }
 
-/// Computes the elastic stream budget floor so headroom throttling never pushes
-/// the title's stream pool into persistent LOD/texture starvation.
+/// Computes the elastic stream budget floor: at least 75% of `base`
+/// (~2982 MB on Series S) and at least `title_used + 128 MiB` (clamped to `base`),
+/// unless `override_min` requests another explicit floor.
+#[cfg(any(windows, test))]
 fn compute_elastic_floor(base: u64, title_used: u64, override_min: u64) -> u64 {
+    let live_floor = title_used.saturating_add(ELASTIC_LIVE_CUSHION).min(base) & !0xFFFF;
     if override_min != 0 {
-        return override_min.min(base) & !0xFFFF;
+        return override_min.min(base).max(live_floor).min(base) & !0xFFFF;
     }
-    // Keep at least 75% of the baseline pool (~2982 MB of 3977 MB Series S),
-    // and never intentionally floor below current active stream usage + 64 MiB.
     let min_pct = ((u128::from(base) * 3 / 4) as u64) & !0xFFFF;
-    let active_guard = title_used.saturating_add(64 << 20).min(base) & !0xFFFF;
-    min_pct.max(active_guard).min(base)
+    min_pct.max(live_floor).min(base)
 }
 
-/// Pure decision function for [`adjust_budget_for_headroom`].
-fn compute_next_budget(current: u64, base: u64, floor: u64, used: u64, target: u64) -> Option<u64> {
-    const SHRINK_DEADBAND: u64 = 64 << 20;
-    const SHRINK_STEP: u64 = 32 << 20;
-    const GROW_STEP: u64 = 32 << 20;
-    const GROW_HEADROOM: u64 = 64 << 20;
-
-    let over_limit = target.saturating_add(SHRINK_DEADBAND);
-    let next = if used > over_limit {
-        if current <= floor {
-            return None;
-        }
-        current.saturating_sub(SHRINK_STEP).max(floor) & !0xFFFF
-    } else if used.saturating_add(GROW_HEADROOM) <= target && current < base {
-        current.saturating_add(GROW_STEP).min(base) & !0xFFFF
+/// Computes the next elastic stream-pool budget given the baseline `base`,
+/// current pool budget `current`, live title stream usage `title_used`, and
+/// Metal device usage `dev_used` vs governor `target`.
+///
+/// Preserves both the 75% baseline floor (~2982 MB of 3977 MB) and a 128 MiB
+/// streaming cushion above `title_used` (lifting immediately if `current < floor`),
+/// requires a 64 MiB overshoot deadband before shrinking, and recovers smoothly
+/// once `dev_used` has at least 64 MiB of headroom under `target`.
+#[cfg(any(windows, test))]
+fn next_elastic_budget(
+    base: u64,
+    current: u64,
+    title_used: u64,
+    dev_used: u64,
+    target: u64,
+    override_min: u64,
+) -> u64 {
+    let floor = compute_elastic_floor(base, title_used, override_min);
+    if current < floor {
+        return floor;
+    }
+    if dev_used > target.saturating_add(ELASTIC_SHRINK_DEADBAND) {
+        current.saturating_sub(ELASTIC_SHRINK_STEP).max(floor) & !0xFFFF
+    } else if dev_used.saturating_add(ELASTIC_GROW_HEADROOM) <= target && current < base {
+        current.saturating_add(ELASTIC_GROW_STEP).min(base) & !0xFFFF
     } else {
-        return None;
-    };
-    (next != current).then_some(next)
+        current
+    }
 }
 
 /// Writes `next` as the title's active pool budget (scaling category budgets
@@ -301,6 +324,50 @@ fn apply_scaled_budget(t: &Title, base: u64, current: u64, next: u64) {
     if next > current {
         notify_freed(true, FreedSlots::default());
     }
+}
+
+/// Adjusts the title's stream pool budget elastically based on Metal governor
+/// headroom so the title throttles streaming before hitting macOS working-set
+/// limits, and steps back up smoothly once headroom recovers.
+/// Set `WINMAC_ELASTIC_STREAM_BUDGET=0` (or `WINMAC_ELASTIC_BUDGET=0`) to disable
+/// elastic shrinking while keeping `WINMAC_METAL_GOVERNOR=1` texture/RT eviction active.
+#[cfg(windows)]
+pub(crate) fn adjust_budget_for_headroom(frame: u64, used: u64, target: u64) {
+    const GROW_EVERY_FRAMES: u64 = 30;
+    const SHRINK_EVERY_FRAMES: u64 = 15;
+
+    if !elastic_budget_enabled() {
+        return;
+    }
+    let base = BUDGET_BASE.load(Ordering::Acquire);
+    if base == 0 || target == 0 {
+        return;
+    }
+    let Some(t) = TITLE.get() else {
+        return;
+    };
+    // SAFETY: the title's pool budget and live stream usage, eight bytes each in its mapped image.
+    let current = unsafe { (t.budget as *const u64).read_volatile() };
+    let title_used = unsafe { (t.used as *const u64).read_volatile() };
+    let floor = compute_elastic_floor(base, title_used, elastic_min_override());
+    let next = next_elastic_budget(base, current, title_used, used, target, elastic_min_override());
+    if next == current {
+        return;
+    }
+    let rescue = current < floor;
+    if !rescue {
+        let last = LAST_BUDGET_FRAME.load(Relaxed);
+        let interval = if used > target.saturating_add(ELASTIC_SHRINK_DEADBAND) {
+            SHRINK_EVERY_FRAMES
+        } else {
+            GROW_EVERY_FRAMES
+        };
+        if frame < last.saturating_add(interval) {
+            return;
+        }
+    }
+    LAST_BUDGET_FRAME.store(frame, Relaxed);
+    apply_scaled_budget(t, base, current, next);
 }
 
 /// Restores the title's stream pool budget immediately to its launch baseline
@@ -330,42 +397,6 @@ pub fn stream_pool_mb() -> Option<(u64, u64)> {
     TITLE.get()?;
     let (used, budget) = title_use();
     Some((used >> 20, budget >> 20))
-}
-
-/// Adjusts the title's stream pool budget elastically based on Metal governor
-/// headroom so the title throttles streaming before hitting macOS working-set
-/// limits, and steps back up smoothly once headroom recovers.
-#[cfg(windows)]
-pub(crate) fn adjust_budget_for_headroom(frame: u64, used: u64, target: u64) {
-    const SHRINK_DEADBAND: u64 = 64 << 20;
-    const GROW_EVERY_FRAMES: u64 = 30;
-    const SHRINK_EVERY_FRAMES: u64 = 15;
-
-    if !elastic_enabled() {
-        return;
-    }
-    let base = BUDGET_BASE.load(Ordering::Acquire);
-    if base == 0 || target == 0 {
-        return;
-    }
-    let Some(t) = TITLE.get() else {
-        return;
-    };
-    let last = LAST_BUDGET_FRAME.load(Relaxed);
-    let over = used > target.saturating_add(SHRINK_DEADBAND);
-    let interval = if over { SHRINK_EVERY_FRAMES } else { GROW_EVERY_FRAMES };
-    if frame < last.saturating_add(interval) {
-        return;
-    }
-    // SAFETY: the title's pool budget, eight bytes in its mapped image.
-    let current = unsafe { (t.budget as *const u64).read_volatile() };
-    let title_used = unsafe { (t.used as *const u64).read_volatile() };
-    let floor = compute_elastic_floor(base, title_used, elastic_min_override());
-    let Some(next) = compute_next_budget(current, base, floor, used, target) else {
-        return;
-    };
-    LAST_BUDGET_FRAME.store(frame, Relaxed);
-    apply_scaled_budget(t, base, current, next);
 }
 
 /// The budget the launch asked for (`WINMAC_STREAM_BUDGET`) takes the place
@@ -2361,28 +2392,40 @@ mod tests {
     }
 
     #[test]
-    fn elastic_budget_keeps_safe_floor_deadband_and_recovers_smoothly() {
+    fn elastic_budget_keeps_safe_floor_deadband_and_lifts_out_of_low_water_ratchet() {
         const MIB: u64 = 1 << 20;
         let base = 3977 * MIB;
-        let target = 11_366 * MIB;
+        let target = 11_100 * MIB;
+        let small_over = target + 10 * MIB;
+        let heavy_over = target + 200 * MIB;
+        let near_target = target - 100 * MIB; // under target (> 64 MiB headroom)
+        let small_headroom = target - 40 * MIB; // inside 64 MiB GROW_HEADROOM
 
-        // 75% floor (~2982 MiB) prevents dropping into the ~1988 MiB starvation cliff.
+        // 1. Default 75% floor (~2982 MiB) prevents dropping into ~1988 MiB starvation.
         let floor = compute_elastic_floor(base, 2200 * MIB, 0);
         assert!(floor >= 2982 * MIB && floor <= 2983 * MIB, "floor={}", floor >> 20);
 
-        // Active working-set guard prevents flooring below live active usage + 64 MiB.
-        assert_eq!(compute_elastic_floor(base, 3100 * MIB, 0), 3164 * MIB);
+        // Active working-set guard + 128 MiB cushion when live stream usage is high.
+        assert_eq!(compute_elastic_floor(base, 3100 * MIB, 0), (3100 + 128) * MIB);
 
-        // Small overshoot within 64 MiB deadband does not shrink the stream pool.
-        assert_eq!(compute_next_budget(base, base, floor, target + 10 * MIB, target), None);
+        // Small overshoot within 64 MiB deadband does not shrink the pool.
+        assert_eq!(next_elastic_budget(base, base, 2200 * MIB, small_over, target, 0), base);
 
-        // True overshoot > 64 MiB shrinks gently by 32 MiB and stops at floor.
-        assert_eq!(compute_next_budget(base, base, floor, target + 100 * MIB, target), Some(base - 32 * MIB));
-        assert_eq!(compute_next_budget(floor, base, floor, target + 100 * MIB, target), None);
+        // Heavy overshoot > 64 MiB shrinks gently by 32 MiB and stops at 75% floor.
+        let mut cur = base;
+        for _ in 0..40 {
+            cur = next_elastic_budget(base, cur, 2200 * MIB, heavy_over, target, 0);
+        }
+        assert_eq!(cur, floor);
 
-        // Recovery works once >= 64 MiB under target (fixing permanent lock at ~177 MiB headroom).
-        let shrunk = 3200 * MIB;
-        assert_eq!(compute_next_budget(shrunk, base, floor, target - 177 * MIB, target), Some(shrunk + 32 * MIB));
-        assert_eq!(compute_next_budget(shrunk, base, floor, target - 40 * MIB, target), None);
+        // Explicit floor override still keeps >= title_used + 128 MiB safety cushion.
+        assert_eq!(next_elastic_budget(base, base / 2, 2200 * MIB, heavy_over, target, 2000 * MIB), (2200 + 128) * MIB);
+
+        // Never exceeds base even when title_used + 128 MiB > base.
+        assert_eq!(next_elastic_budget(base, base / 2, base - 32 * MIB, heavy_over, target, 0), base);
+
+        // Recovery works once >= 64 MiB under target and holds inside 64 MiB hysteresis band.
+        assert_eq!(next_elastic_budget(base, 3200 * MIB, 2000 * MIB, near_target, target, 0), 3232 * MIB);
+        assert_eq!(next_elastic_budget(base, 3200 * MIB, 2000 * MIB, small_headroom, target, 0), 3200 * MIB);
     }
 }

@@ -235,6 +235,10 @@ pub(crate) struct Segment {
     /// was recorded (0: no commands yet). When unchanged at submission and
     /// `!pins.had_miss`, no title address in `stream` could have moved.
     pub(crate) move_epoch: u64,
+    /// `WINMAC_WIRE_OVERLAY`: it draws wire coverage, into targets of this size.
+    pub(crate) wire_cover: Option<[u32; 2]>,
+    /// `WINMAC_WIRE_OVERLAY`: it ends with an upscale; the frame's wire coverage darkens its output.
+    pub(crate) wire_resolve: Option<crate::metal::wire_overlay::Target>,
 }
 
 impl Segment {
@@ -405,6 +409,8 @@ pub(crate) struct Recording {
     // Cleared for each user-data block. Retain only the allocation across recordings.
     arg_places: Vec<(u64, Option<crate::metal::memory::Place>)>,
     stage_args: Vec<(RenderStage, Vec<u8>, ArgFixes)>,
+    /// `WINMAC_WIRE_OVERLAY`: the open pass's wire draws, drawn again when it ends.
+    pass_wires: Vec<crate::metal::wire_overlay::Capture>,
     colors: Vec<Option<RtvRecord>>,
     depth: Option<RtvRecord>,
     viewports: Vec<[f32; 6]>,
@@ -462,6 +468,7 @@ impl Default for Recording {
             arg_buf: Vec::new(),
             arg_places: Vec::new(),
             stage_args: Vec::new(),
+            pass_wires: Vec::new(),
             colors: Vec::new(),
             depth: None,
             viewports: Vec::new(),
@@ -688,6 +695,13 @@ impl Recording {
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
             self.reset_pass_state();
+            // `WINMAC_WIRE_OVERLAY`: the pass's wires, while what their draws read is still theirs.
+            if !self.pass_wires.is_empty() {
+                let wires = std::mem::take(&mut self.pass_wires);
+                if let Some(size) = crate::metal::wire_overlay::cover(&mut self.current.stream, &wires) {
+                    self.current.wire_cover = Some(size);
+                }
+            }
         }
     }
 
@@ -1087,7 +1101,8 @@ impl Recording {
                                     .and_then(crate::descriptor::host::structure_location),
                                 _ => None,
                             };
-                            let Some((header, array, kept)) = crate::metal::rt::traced(title, s_k) else { return false };
+                            let empty = positions.is_none() && crate::metal::rt::empty_program(&shader.hash);
+                            let Some((header, array, kept)) = crate::metal::rt::traced(title, s_k, empty) else { return false };
                             // `WINMAC_RAY_QUERIES=1`: said once a program, at its first dispatch that traces.
                             if positions.is_none() && crate::mac_switches::ray_queries() {
                                 crate::metal::rt::query_bound(&shader.hash, slot, dword, title.is_some());
@@ -1576,6 +1591,7 @@ impl Recording {
             layers,
         );
         self.pass = Some(key);
+        self.pass_wires.clear();
         self.reset_pass_state();
         true
     }
@@ -1583,6 +1599,25 @@ impl Recording {
     /// Records the draw's state and arguments; false if it cannot draw.
     fn bind_draw(&mut self) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
         self.bind_draw_rects(None)
+    }
+
+    /// `WINMAC_WIRE_OVERLAY`: keeps a wire draw of `p` (its non-fragment arguments as just bound, and the draw
+    /// `emit` records), to be drawn again when the pass ends. The draw itself stays in the
+    /// G-buffer. Call right after `bind_draw`.
+    fn capture_wire(&mut self, p: &'static crate::pipeline::metal::MetalPipeline, emit: &dyn Fn(&mut crate::metal::Stream)) {
+        if !p.raster.scene_wire || !crate::metal::wire_overlay::on() || !p.has_wire_overlay() || self.pass_wires.len() >= crate::metal::wire_overlay::MOST {
+            return;
+        }
+        let heaps = self.heap_handles();
+        let mut s = crate::metal::Stream::default();
+        for (stage, args, fixes) in &self.stage_args[..p.stages.len()] {
+            if *stage != RenderStage::Fragment {
+                s.args(*stage, heaps, args);
+                s.fix_bytes(fixes);
+            }
+        }
+        emit(&mut s);
+        self.pass_wires.push(crate::metal::wire_overlay::Capture { pipeline: p, viewports: self.viewports.clone(), stream: s });
     }
 
     /// Records the draw's state and arguments; when `expand` is `Some((rects, first))`,
@@ -2284,10 +2319,14 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
         let Some(kind) = primitive(r.topology).or(geometry.map(|_| 3)) else {
             return;
         };
-        if r.bind_draw().is_some() {
+        if let Some(p) = r.bind_draw() {
             match geometry {
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
-                None => r.current.stream.draw(kind, first, vertices, instances, first_instance),
+                None => {
+                    let emit = |s: &mut crate::metal::Stream| s.draw(kind, first, vertices, instances, first_instance);
+                    emit(&mut r.current.stream);
+                    r.capture_wire(p, &emit);
+                }
             }
         }
     });
@@ -2308,7 +2347,7 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
         // R16_UINT (57) or R32_UINT (42).
         let wide = format == 42;
         let Some(place) = r.translate_cached(address, u64::from(size)) else { return };
-        if r.bind_draw().is_some() {
+        if let Some(p) = r.bind_draw() {
             match geometry {
                 // The converter's emulation reads the indices from their
                 // start, at the first index.
@@ -2320,8 +2359,12 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
                 None => {
                     let skip = u64::from(first) * if wide { 4 } else { 2 };
                     let offset = place.offset + skip;
-                    r.current.stream.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
-                    r.current.stream.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
+                    let emit = |s: &mut crate::metal::Stream| {
+                        s.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
+                        s.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
+                    };
+                    emit(&mut r.current.stream);
+                    r.capture_wire(p, &emit);
                 }
             }
         }
@@ -2333,7 +2376,9 @@ extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
     super::count_masked(this);
     with(this, |r| {
         if let Some(p) = r.bind_draw().filter(|p| p.mesh) {
-            r.current.stream.draw_mesh([x, y, z], p.threads);
+            let emit = |s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads);
+            emit(&mut r.current.stream);
+            r.capture_wire(p, &emit);
         }
     });
 }
@@ -2565,6 +2610,22 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             desc.flags,
         );
         r.current.stream.barrier();
+        // `WINMAC_WIRE_OVERLAY`: the frame's wire coverage goes over the output right after this upscale,
+        // in submission order (`metal::queue`), so before any pass recorded after it in this list.
+        let wire_resolve = crate::metal::wire_overlay::on()
+            && depth.as_ref().is_some_and(|d| d.usage & 1 != 0 && d.resource_id != 0)
+            && target.usage & 3 == 3;
+        if wire_resolve && let Some(ref d) = depth {
+            r.current.wire_resolve = Some(crate::metal::wire_overlay::Target {
+                dst: target.handle,
+                depth_resource_id: d.resource_id,
+                input: desc.input_size,
+                output: desc.output_size,
+                jitter: desc.jitter,
+                reversed: desc.flags & 0x8 != 0,
+                near: desc.near_plane,
+            });
+        }
         target.gpu_wrote();
         r.current.keep.push(color);
         if let Some(d) = depth { r.current.keep.push(d); }
@@ -2573,6 +2634,9 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
         if let Some(rx) = reactive { r.current.keep.push(rx); }
         r.current.keep.push(target);
         r.note_texback(desc.output);
+        if wire_resolve {
+            r.close_with(Vec::new());
+        }
     });
     crate::frame_budget::temporal(desc.input_size, desc.output_size);
     true
@@ -3868,15 +3932,21 @@ impl Recording {
             (3, _, _, _) if p.mesh => Indirect::Mesh { threads: p.threads },
             _ => return why(7, "topology or non-mesh mismatch"),
         };
-        self.current.stream.indirect(what, at, stride, max, counted, widest);
-        fix_indirect(&mut self.current.stream);
-        // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
-        if let Some((_, _, _, _, va, len)) = index {
-            if geometry.is_some() {
-                self.current.stream.fix_gpu(12, va, len);
-            } else {
-                self.current.stream.fix_place(10, 11, va, len);
+        let emit = |s: &mut crate::metal::Stream| {
+            s.indirect(what, at, stride, max, counted, widest);
+            fix_indirect(s);
+            // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
+            if let Some((_, _, _, _, va, len)) = index {
+                if geometry.is_some() {
+                    s.fix_gpu(12, va, len);
+                } else {
+                    s.fix_place(10, 11, va, len);
+                }
             }
+        };
+        emit(&mut self.current.stream);
+        if geometry.is_none() {
+            self.capture_wire(p, &emit);
         }
         true
     }

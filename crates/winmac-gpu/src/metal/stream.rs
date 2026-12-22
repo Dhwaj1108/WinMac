@@ -90,6 +90,8 @@ pub(crate) enum Kind {
     Resolve = 43,
     /// `ClearRenderTargetView` of a rectangle, drawn ([`Stream::clear_rect`]).
     ClearRect = 44,
+    /// `WINMAC_WIRE_OVERLAY`: darkens an upscaled output by a wire coverage target ([`Stream::wire_resolve`]).
+    WireResolve = 45,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -124,6 +126,7 @@ pub(crate) const RT_REFIT: u64 = 0x100;
 pub(crate) const RT_GEOMETRY: usize = 13;
 
 /// What an indirect execution runs per record ([`Stream::indirect`]).
+#[derive(Clone, Copy)]
 pub(crate) enum Indirect<'a> {
     Draw { primitive: u64 },
     Indexed { primitive: u64, wide: bool, index: (Handle, u64) },
@@ -151,6 +154,25 @@ impl Attachment {
     fn actions(&self) -> u64 {
         u64::from(self.load) | u64::from(self.store) << 8
     }
+}
+
+/// [`Stream::wire_resolve`]: what darkens `dst` (an upscaler's output, float or RGB9E5 packed in R32Uint, of
+/// `size`) toward `color` (linear) by the `R16Float` `coverage` times `gain`, where the wire at `wire_depth`
+/// (`R32Float`; 1 - depth unless `reversed`) is not behind the scene depth, `bias` allowed.
+pub(crate) struct WireResolve {
+    pub(crate) coverage: Handle,
+    pub(crate) wire_depth: Handle,
+    pub(crate) dst: Handle,
+    pub(crate) size: [u32; 2],
+    pub(crate) gain: f32,
+    pub(crate) bias: f32,
+    pub(crate) color: [f32; 3],
+    pub(crate) reversed: bool,
+    /// Where an output pixel is in the coverage, in output pixels from itself.
+    pub(crate) shift: [f32; 2],
+    /// Scene depth texels per output pixel.
+    pub(crate) scale: [f32; 2],
+    pub(crate) depth_resource_id: u64,
 }
 
 /// A Metal shader stage of a render pipeline.
@@ -782,6 +804,53 @@ impl Stream {
                 pair(values[2], values[3]),
             ],
         );
+    }
+
+    /// `WINMAC_WIRE_OVERLAY`: darkens an upscaler's output by a wire coverage target ([`WireResolve`]).
+    /// Outside a render pass.
+    pub(crate) fn wire_resolve(&mut self, r: &WireResolve) {
+        self.push(
+            Kind::WireResolve,
+            &[
+                r.coverage,
+                r.wire_depth,
+                r.dst,
+                u64::from(r.size[0]) | u64::from(r.size[1]) << 32,
+                pair(r.gain, r.bias),
+                pair(r.color[0], r.color[1]),
+                u64::from(r.color[2].to_bits()) | u64::from(r.reversed) << 32,
+                pair(r.shift[0], r.shift[1]),
+                pair(r.scale[0], r.scale[1]),
+                r.depth_resource_id,
+            ],
+        );
+    }
+
+    /// `other`'s commands after this stream's, with its argument bytes and title-address fixups.
+    pub(crate) fn append(&mut self, other: &Stream) {
+        if other.commands == 0 {
+            return;
+        }
+        let (w, u) = (self.words.len(), self.bytes.len());
+        self.words.extend_from_slice(&other.words);
+        self.bytes.extend_from_slice(&other.bytes);
+        self.patches.extend(other.patches.iter().map(|&(word, at)| (word + w, at + u)));
+        self.fixups.extend(other.fixups.iter().map(|f| Fixup {
+            fix: match f.fix {
+                Fix::Place { handle, offset } => Fix::Place { handle: handle + w, offset: offset + w },
+                Fix::Gpu { word } => Fix::Gpu { word: word + w },
+                Fix::Bytes { unit, byte } => Fix::Bytes { unit: unit + u, byte },
+                Fix::PairIndex { unit, byte, first, uav } => Fix::PairIndex { unit: unit + u, byte, first, uav },
+                Fix::WrapOffset { unit, byte } => Fix::WrapOffset { unit: unit + u, byte },
+            },
+            ..*f
+        }));
+        self.commands += other.commands;
+        self.last_op = other.last_op + w;
+        self.last_kept = other.last_kept + u;
+        self.last_barrier = other.last_barrier;
+        self.held = None;
+        self.run_known = false;
     }
 
     /// One stage's root arguments (at buffer 2) and heaps (at 0 and 1).
