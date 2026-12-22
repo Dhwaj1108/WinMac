@@ -177,25 +177,22 @@ final class SystemControls: ObservableObject {
     }
 
     func setCoolMode(_ cool: Bool, session: Session) {
+        setTargetFps(cool ? 24 : 40, session: session)
+    }
+
+    func setTargetFps(_ fps: Int, session: Session) {
         let saves = titleDataDir
-        if cool {
-            session.settings.extra["WINMAC_FRAME_HZ"] = "24"
-            session.settings.extra["WINMAC_METALFX_FG"] = "0"
-        } else {
-            session.settings.extra["WINMAC_FRAME_HZ"] = "30"
-            session.settings.extra["WINMAC_METALFX_FG"] = "0"
-        }
+        session.settings.extra["WINMAC_FRAME_HZ"] = String(fps)
+        session.settings.extra["WINMAC_METALFX_FG"] = "0"
         if gameRunning {
-            let cmd = cool ? "cool=1" : "cool=0"
+            let cmd = fps <= 24 ? "cool=1" : "fps=\(fps)\nfg=0"
             _ = Self.sendLiveCommand(cmd, dir: saves)
-            actionMessage = cool
+            actionMessage = fps <= 24
                 ? "Cool Mode ON (24 FPS, FG off) — lowering Mac power & heat now."
-                : "Crisp 30 FPS Mode restored live (FG off)."
+                : "Target FPS set to \(fps) FPS live (FG off)."
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.refresh() }
         } else {
-            actionMessage = cool
-                ? "Cool Mode (24 FPS cap) saved for next start."
-                : "Crisp 30 FPS cap saved for next start."
+            actionMessage = "Target \(fps) FPS cap saved for next start."
         }
     }
 
@@ -477,8 +474,12 @@ struct QuickControlsDeck: View {
                     sys.setCoolMode(true, session: session)
                 }
 
-                ActionChip(title: "Restore 30 FPS", subtitle: "Balanced smooth cap", icon: "speedometer", tint: .green) {
-                    sys.setCoolMode(false, session: session)
+                ActionChip(title: "Boost 40 FPS", subtitle: "Push crisp 40Hz target", icon: "speedometer", tint: .green) {
+                    sys.setTargetFps(40, session: session)
+                }
+
+                ActionChip(title: "Lock 30 FPS", subtitle: "Steady smooth fallback", icon: "gauge.medium", tint: .mint) {
+                    sys.setTargetFps(30, session: session)
                 }
 
                 ActionChip(title: "Fix Blurry World", subtitle: "Refresh stream & LODs", icon: "sparkles.tv", tint: .yellow) {
@@ -504,10 +505,10 @@ struct QuickControlsDeck: View {
                     Spacer()
                 }
                 HStack(spacing: 8) {
-                    Button("Crisp 1080p") { sys.launchViaScript(mode: "--1080p") }.buttonStyle(.borderedProminent)
-                    Button("Balanced Clear") { sys.launchViaScript(mode: "--balanced") }.buttonStyle(.bordered)
-                    Button("16:10 Fill") { sys.launchViaScript(mode: "--1610") }.buttonStyle(.bordered)
-                    Button("Cool Mode (720p/24Hz)") { sys.launchViaScript(mode: "--cool") }.buttonStyle(.bordered)
+                    Button("Pure 2K (1440p)") { sys.launchViaScript(mode: "--2k") }.buttonStyle(.bordered)
+                    Button("2K + FSR4") { sys.launchViaScript(mode: "--2k-fsr") }.buttonStyle(.bordered)
+                    Button("Crisp Default") { sys.launchViaScript(mode: "--balanced") }.buttonStyle(.borderedProminent)
+                    Button("Cool (24Hz)") { sys.launchViaScript(mode: "--cool") }.buttonStyle(.bordered)
                 }
             }
 
@@ -585,9 +586,10 @@ struct MenuBarControlsView: View {
             Button { sys.freeCpuGpu() } label: {
                 Label("Free CPU / GPU Textures & Pools", systemImage: "cpu").frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.bordered)
-            HStack(spacing: 8) {
-                Button("Cool 24 FPS") { sys.setCoolMode(true, session: session) }.buttonStyle(.bordered)
-                Button("Crisp 30 FPS") { sys.setCoolMode(false, session: session) }.buttonStyle(.bordered)
+            HStack(spacing: 6) {
+                Button("Cool 24") { sys.setTargetFps(24, session: session) }.buttonStyle(.bordered)
+                Button("30 FPS") { sys.setTargetFps(30, session: session) }.buttonStyle(.bordered)
+                Button("40 FPS") { sys.setTargetFps(40, session: session) }.buttonStyle(.borderedProminent)
             }
             Button { sys.boostTextures() } label: {
                 Label("Fix Blurry World / Boost Stream", systemImage: "sparkles.tv").frame(maxWidth: .infinity, alignment: .leading)

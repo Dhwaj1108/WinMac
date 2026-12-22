@@ -746,8 +746,6 @@ static RENDER_SCALE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 /// (`motion_blur`, `frame_rate`) and enforces `WINMAC_GRAPHICS_PRESET` overrides inside the
 /// title's `0x6F8`-byte settings block before applying.
 extern "system" fn settings_applied(manager: usize, settings: *mut u8, flag: u32) -> u64 {
-    // SAFETY: the title's settings block, writable on the applying thread.
-    unsafe { winmac_hle::settings::applying(settings) };
     if !settings.is_null()
         && let Some(&preset) = PRESET_KIND.get()
     {
@@ -772,6 +770,9 @@ extern "system" fn settings_applied(manager: usize, settings: *mut u8, flag: u32
             );
         });
     }
+    // Apply explicit/F10 settings after preset baseline so live 24/30/40 FPS caps take precedence.
+    // SAFETY: the title's settings block, writable on the applying thread.
+    unsafe { winmac_hle::settings::applying(settings) };
     // SAFETY: original function with its own arguments.
     let original: extern "system" fn(usize, *mut u8, u32) -> u64 =
         unsafe { std::mem::transmute(SETTINGS_APPLY.load(Ordering::Acquire)) };
