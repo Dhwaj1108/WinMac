@@ -5,6 +5,124 @@
 
 #include <notify.h>
 
+// Leave title-bar dragging and double clicks to the window.
+@interface WinMacTitleView : NSView
+@property (nonatomic, weak) NSWindow *observedWindow;
+@property (nonatomic, strong) NSTextField *titleLabel;
+@property (nonatomic, assign) BOOL viceMacBrand;
+@property (nonatomic, assign) BOOL observingTitle;
+- (void)refreshTitle;
+- (void)stopObserving;
+@end
+
+@implementation WinMacTitleView
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+
+- (void)stopObserving
+{
+    if (_observingTitle && _observedWindow) {
+        [_observedWindow removeObserver:self forKeyPath:@"title"];
+    }
+    _observingTitle = NO;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)dealloc
+{
+    [self stopObserving];
+}
+
+- (void)windowWillClose:(NSNotification *)note
+{
+    [self stopObserving];
+}
+
+- (void)refreshTitle
+{
+    NSString *raw = self.observedWindow.title ?: @"";
+    if (self.viceMacBrand && [raw hasPrefix:@"WinMac"]) {
+        NSFont *base = [NSFont titleBarFontOfSize:0];
+        NSFont *bold = [NSFont boldSystemFontOfSize:base.pointSize];
+        NSMutableAttributedString *attr = [NSMutableAttributedString new];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@"ViceMac " attributes:@{
+            NSFontAttributeName: bold,
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:1.0 green:0.36 blue:0.56 alpha:1.0],
+        }]];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@"v1.0" attributes:@{
+            NSFontAttributeName: bold,
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.31 green:0.82 blue:1.0 alpha:1.0],
+        }]];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@" · powered by " attributes:@{
+            NSFontAttributeName: base,
+            NSForegroundColorAttributeName: [NSColor tertiaryLabelColor],
+        }]];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:raw attributes:@{
+            NSFontAttributeName: base,
+            NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
+        }]];
+        self.titleLabel.attributedStringValue = attr;
+    } else {
+        self.titleLabel.stringValue = raw;
+    }
+    [self.titleLabel sizeToFit];
+    [self resizeForWindow:nil];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context
+{
+    if ([keyPath isEqualToString:@"title"]) {
+        if ([NSThread isMainThread]) [self refreshTitle];
+        else dispatch_async(dispatch_get_main_queue(), ^{ [self refreshTitle]; });
+    }
+}
+
+- (void)resizeForWindow:(NSNotification *)note
+{
+    NSWindow *window = self.window;
+    if (!window) return;
+    CGFloat left = NSMinX([self convertRect:self.bounds toView:nil]);
+    CGFloat width = MAX(0, window.frame.size.width - left - 16);
+    [self setFrameSize:NSMakeSize(width, self.frame.size.height)];
+}
+@end
+
+// Keep Wine's window title for the Window menu and accessibility. Display it
+// beside the traffic lights, styled for ViceMac (with honest WinMac attribution)
+// unless WINMAC_HUD_STYLE=classic.
+static void install_left_title(NSWindow *window)
+{
+    if (!(window.styleMask & NSWindowStyleMaskTitled)) return;
+
+    NSTextField *label = [NSTextField labelWithString:window.title ?: @""];
+    label.font = [NSFont titleBarFontOfSize:0];
+    label.alignment = NSTextAlignmentLeft;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    const char *hs = getenv("WINMAC_HUD_STYLE");
+    BOOL vm = !(hs && strcmp(hs, "classic") == 0);
+
+    NSTitlebarAccessoryViewController *accessory = [NSTitlebarAccessoryViewController new];
+    accessory.layoutAttribute = NSLayoutAttributeLeft;
+    WinMacTitleView *container = [[WinMacTitleView alloc] initWithFrame:NSMakeRect(0, 0, 260, 20)];
+    container.observedWindow = window;
+    container.titleLabel = label;
+    container.viceMacBrand = vm;
+    [label setFrameOrigin:NSMakePoint(6, 0)];
+    label.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin;
+    [container addSubview:label];
+    accessory.view = container;
+    [window addTitlebarAccessoryViewController:accessory];
+    window.titleVisibility = NSWindowTitleHidden;
+    [window addObserver:container forKeyPath:@"title" options:NSKeyValueObservingOptionNew context:nil];
+    container.observingTitle = YES;
+    [NSNotificationCenter.defaultCenter addObserver:container selector:@selector(resizeForWindow:)
+        name:NSWindowDidResizeNotification object:window];
+    [NSNotificationCenter.defaultCenter addObserver:container selector:@selector(windowWillClose:)
+        name:NSWindowWillCloseNotification object:window];
+    [container refreshTitle];
+}
+
 // 2: a Metal layer on window `hwnd`'s client area, through winemac.
 struct layer_args { u64 hwnd, ok, width, height; char err[128]; };
 static NTSTATUS make_layer(void *p)
@@ -302,7 +420,7 @@ static NSString *const PRESENT_SOURCE = @
     "    float bar_frac, bar_w;\n"
     "    uchar chars[128];\n"
     "};\n"
-    "constant uchar kHudGlyphs[45][7] = {\n"
+    "constant uchar kHudGlyphs[47][7] = {\n"
     "    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},\n" // 0
     "    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},\n" // 1
     "    {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F},\n" // 2
@@ -348,6 +466,8 @@ static NSString *const PRESENT_SOURCE = @
     "    {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00},\n" // 42: :
     "    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},\n" // 43: E
     "    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 44: H
+    "    {0x11,0x11,0x11,0x11,0x0A,0x0A,0x04},\n" // 45: V
+    "    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E},\n" // 46: I
     "};\n"
     // The glyph cell at `gp` (glyph pixels from the text's corner): its row (10 glyph pixels apart), its index in the
     // row and its raw code, with `ry` the cell's line (-1 to 8: a chip reaches a pixel above and below the glyph).
@@ -367,7 +487,7 @@ static NSString *const PRESENT_SOURCE = @
     "static inline bool hud_lit(int2 gp, int ry, uchar raw) {\n"
     "    uint gx = uint(gp.x) % 6u;\n"
     "    uchar g = raw & 0x3Fu;\n"
-    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 45u) return false;\n"
+    "    if (ry < 0 || ry >= 7 || gx >= 5u || g >= 47u) return false;\n"
     "    return ((kHudGlyphs[g][ry] >> (4u - gx)) & 1u) != 0u;\n"
     "}\n"
     "vertex V fps_hud_vertex(uint id [[vertex_id]], constant FpsHud &h [[buffer(0)]]) {\n"
@@ -379,35 +499,63 @@ static NSString *const PRESENT_SOURCE = @
     "}\n"
     "fragment float4 fps_hud_fragment(V v [[stage_in]], constant FpsHud &h [[buffer(0)]]) {\n"
     "    float sc = h.inv_target.z;\n"
-    "    float radius = 3.5 * sc;\n"
+    "    bool vm = h.inv_target.w > 0.5;\n"
+    "    float radius = (vm ? 6.0 : 3.5) * sc;\n"
     "    float2 half_sz = h.rect.zw * 0.5;\n"
     "    float2 q = abs(v.uv - half_sz) - (half_sz - radius);\n"
     "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;\n"
     "    if (d > 0.5) discard_fragment();\n"
     "    float edge_a = clamp(0.5 - d, 0.0, 1.0);\n"
-    "    float border = smoothstep(-1.5, -0.5, d);\n"
-    "    float4 bg = mix(float4(0.05, 0.07, 0.10, 0.76), float4(1.0, 1.0, 1.0, 0.24), border);\n"
+    "    float border = smoothstep(vm ? -1.4 : -1.5, -0.5, d);\n"
+    "    float ux = clamp(v.uv.x / max(h.rect.z, 1.0), 0.0, 1.0);\n"
+    "    float uy = clamp(v.uv.y / max(h.rect.w, 1.0), 0.0, 1.0);\n"
+    "    float3 vm_pink = float3(1.00, 0.36, 0.56);\n"
+    "    float3 vm_violet = float3(0.62, 0.36, 1.00);\n"
+    "    float3 vm_cyan = float3(0.31, 0.82, 1.00);\n"
+    "    float3 vm_grad_x = ux < 0.5 ? mix(vm_pink, vm_violet, ux * 2.0) : mix(vm_violet, vm_cyan, (ux - 0.5) * 2.0);\n"
+    "    float4 bg;\n"
+    "    if (vm) {\n"
+    "        float3 glass = mix(float3(0.08, 0.05, 0.16), float3(0.04, 0.06, 0.13), uy);\n"
+    "        float alpha = mix(0.84, 0.88, uy);\n"
+    "        bg = mix(float4(glass, alpha), float4(vm_grad_x, 0.68), border);\n"
+    "    } else {\n"
+    "        bg = mix(float4(0.05, 0.07, 0.10, 0.76), float4(1.0, 1.0, 1.0, 0.24), border);\n"
+    "    }\n"
     "    bg.a *= edge_a;\n"
-    "    int2 gp = int2(floor((v.uv - float2(5.0 * sc, 3.0 * sc)) / sc));\n"
+    // Sleek vertical Miami-sunset accent bar inside left edge in ViceMac mode
+    "    if (vm && v.uv.x >= 4.0 * sc && v.uv.x <= 6.5 * sc && v.uv.y >= 4.0 * sc && v.uv.y <= h.rect.w - 4.0 * sc) {\n"
+    "        float3 bar_col = mix(vm_pink, vm_cyan, uy);\n"
+    "        return float4(out_colour(bar_col), 0.96 * edge_a);\n"
+    "    }\n"
+    "    int2 gp = int2(floor((v.uv - float2((vm ? 10.0 : 5.0) * sc, (vm ? 4.0 : 3.0) * sc)) / sc));\n"
     "    uint row = 0, ci = 0; int ry = 0; uchar raw = 0;\n"
     "    if (hud_cell(gp, h, row, ci, ry, raw)) {\n"
-    // Frame generation's chip: dark glyphs on a bright cyan cell, a pixel taller than the glyphs each way.
+    // Frame generation's chip: vibrant cyan-mint gradient in ViceMac mode, classic cyan otherwise.
     "        if ((raw & 0x40u) != 0u && ry <= 7) {\n"
-    "            return hud_lit(gp, ry, raw) ? float4(out_colour(float3(0.02, 0.05, 0.08)), edge_a)\n"
-    "                                        : float4(out_colour(float3(0.25, 0.86, 1.00)), 0.97 * edge_a);\n"
+    "            float3 chip_col = vm ? mix(float3(0.24, 0.84, 1.00), float3(0.30, 0.94, 0.76), ux) : float3(0.25, 0.86, 1.00);\n"
+    "            return hud_lit(gp, ry, raw) ? float4(out_colour(float3(0.02, 0.04, 0.09)), edge_a)\n"
+    "                                        : float4(out_colour(chip_col), 0.97 * edge_a);\n"
     "        }\n"
     "        if (hud_lit(gp, ry, raw)) {\n"
     "            bool dim = (raw & 0x80u) != 0u;\n"
-    "            float3 fg = (row == 0u && ci < h.fps_chars) ? h.color.rgb\n"
-    "                      : (row >= 2u) ? float3(1.00, 0.80, 0.30) : float3(0.93, 0.95, 0.98);\n"
-    "            if (dim) fg = (row >= 2u) ? float3(0.72, 0.62, 0.42) : float3(0.52, 0.57, 0.65);\n"
+    "            bool is_brand = vm && row == 0u && h.count0 >= 7u && ci >= h.count0 - 7u;\n"
+    "            float3 fg;\n"
+    "            if (is_brand) {\n"
+    "                float bt = clamp((float(ci - (h.count0 - 7u)) + 0.5) / 7.0, 0.0, 1.0);\n"
+    "                fg = mix(vm_pink, vm_cyan, bt);\n"
+    "            } else {\n"
+    "                fg = (row == 0u && ci < h.fps_chars) ? h.color.rgb\n"
+    "                   : (row >= 2u) ? (vm ? vm_cyan : float3(1.00, 0.80, 0.30)) : float3(0.94, 0.96, 1.00);\n"
+    "                if (dim) fg = (row >= 2u) ? float3(0.68, 0.74, 0.90) : (vm ? float3(0.62, 0.66, 0.82) : float3(0.52, 0.57, 0.65));\n"
+    "            }\n"
     "            return float4(out_colour(fg), 0.98 * edge_a);\n"
     "        }\n"
     "    }\n"
-    // The pipeline queue's progress: a thin bar under the last row.
+    // The pipeline queue's progress: sunset gradient bar in ViceMac mode, amber otherwise.
     "    if (h.bar_on != 0u && gp.y >= 39 && gp.y < 41 && gp.x >= 0 && float(gp.x) < h.bar_w) {\n"
     "        bool full = float(gp.x) < h.bar_w * h.bar_frac;\n"
-    "        return full ? float4(out_colour(float3(1.00, 0.80, 0.30)), 0.95 * edge_a) : float4(out_colour(float3(1.0)), 0.14 * edge_a);\n"
+    "        float3 fill_col = vm ? mix(vm_pink, vm_cyan, clamp(float(gp.x) / max(h.bar_w, 1.0), 0.0, 1.0)) : float3(1.00, 0.80, 0.30);\n"
+    "        return full ? float4(out_colour(fill_col), 0.95 * edge_a) : float4(out_colour(float3(1.0)), 0.14 * edge_a);\n"
     "    }\n"
     "    int2 sp = gp - int2(1, 1);\n"
     "    uint srow = 0, sci = 0; int sry = 0; uchar sraw = 0;\n"
@@ -475,6 +623,8 @@ static uint8_t hud_char_code(char ch)
     case ':': return 42;
     case 'E': return 43;
     case 'H': return 44;
+    case 'V': return 45;
+    case 'I': return 46;
     default:  return 11;
     }
 }
@@ -603,6 +753,13 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
         disp_thermal = thermal;
     }
 
+    // Default to ViceMac Miami-sunset HUD; set WINMAC_HUD_STYLE=classic for the original flat box.
+    static int vicemac_hud = -1;
+    if (vicemac_hud < 0) {
+        const char *hs = getenv("WINMAC_HUD_STYLE");
+        vicemac_hud = !(hs && strcmp(hs, "classic") == 0);
+    }
+
     // Rows are text with '\x01' switching dim (labels, units) on and off and '\x02' frame generation's chip.
     char row0[64], row1[48], row2[48], row3[48];
     int fps_len = 4;
@@ -616,15 +773,19 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
             // shows, on its chip in place of the title's rate, then the title's frame time.
             double g = disp_shown > 999.9 ? 999.9 : disp_shown;
             fps_len = 0;
-            snprintf(row0, sizeof(row0), "\x02 %4.1f FG \x02\x01 | \x01%4.1f\x01 ms", g, m);
+            if (vicemac_hud) snprintf(row0, sizeof(row0), "\x02 %4.1f FG \x02\x01 | \x01%4.1f\x01 ms | VICEMAC", g, m);
+            else snprintf(row0, sizeof(row0), "\x02 %4.1f FG \x02\x01 | \x01%4.1f\x01 ms", g, m);
         } else if (fg_armed) {
             // On, but no frame made in the last half second (a menu, a loading screen, a history starting over).
-            snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | FG idle", m);
+            if (vicemac_hud) snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | VICEMAC", m);
+            else snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | FG idle", m);
         } else {
-            snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms", m);
+            if (vicemac_hud) snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms | VICEMAC", m);
+            else snprintf(row0 + fps_len, sizeof(row0) - (size_t)fps_len, "\x01 FPS | \x01%4.1f\x01 ms", m);
         }
     } else {
-        snprintf(row0, sizeof(row0), "--.-\x01 FPS | \x01--.-\x01 ms");
+        if (vicemac_hud) snprintf(row0, sizeof(row0), "--.-\x01 FPS | \x01--.-\x01 ms | VICEMAC");
+        else snprintf(row0, sizeof(row0), "--.-\x01 FPS | \x01--.-\x01 ms");
     }
     char cpu[8], ram[8];
     if (disp_cpu >= 0.0) snprintf(cpu, sizeof(cpu), "%3.0f%%", disp_cpu); else snprintf(cpu, sizeof(cpu), " --%%");
@@ -721,16 +882,16 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, int fg_armed)
     hud->bar_on = lens[2] > 0 ? 1u : 0u;
     hud->bar_frac = bar_frac;
     hud->bar_w = text_w;
-    // Padding 5 x 3 glyph pixels; rows 10 apart; the bar ends at 41.
-    float box_w = (text_w + 10.0f) * sc;
-    float box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + 6.0f) * sc;
+    // Padding: 5 x 3 classic, or 10 left / 6 right x 4 top/bottom in ViceMac mode (clears left accent bar).
+    float box_w = (text_w + (vicemac_hud ? 16.0f : 10.0f)) * sc;
+    float box_h = ((lens[2] > 0 ? 41.0f : 17.0f) + (vicemac_hud ? 8.0f : 6.0f)) * sc;
     float margin = 6.0f * sc;
     hud->rect[0] = margin;
     hud->rect[1] = margin;
     hud->rect[2] = box_w;
     hud->rect[3] = box_h;
     hud->inv_target[2] = sc;
-    hud->inv_target[3] = 0.0f;
+    hud->inv_target[3] = vicemac_hud ? 1.0f : 0.0f;
 
     if (disp_fps < 0.0 || disp_fps >= 28.0) {
         hud->color[0] = 0.35f; hud->color[1] = 0.96f; hud->color[2] = 0.55f; hud->color[3] = 1.0f;
