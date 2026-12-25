@@ -445,10 +445,12 @@ impl Play {
         }
 
         if flying {
-            out.right_trigger =
-                value("flight_throttle_up").max(f32::from(u8::from(down.contains(&MOUSE_LEFT))));
-            out.left_trigger =
-                value("flight_throttle_down").max(f32::from(u8::from(down.contains(&MOUSE_RIGHT))));
+            // Only let left/right mouse clicks act as throttle/brake when mouse-flying is enabled;
+            // in keyboard mode (flight_mouse = 0), accidental trackpad clicks must not gun or reverse the plane.
+            let mouse_throttle = if mouse_flies { f32::from(u8::from(down.contains(&MOUSE_LEFT))) } else { 0.0 };
+            let mouse_brake = if mouse_flies { f32::from(u8::from(down.contains(&MOUSE_RIGHT))) } else { 0.0 };
+            out.right_trigger = value("flight_throttle_up").max(mouse_throttle);
+            out.left_trigger = value("flight_throttle_down").max(mouse_brake);
             out.left_x = free_axis("flight_roll_right", "flight_roll_left");
             // Forward (stick up) is nose down.
             out.left_y = free_axis("flight_pitch_down", "flight_pitch_up");
@@ -855,6 +857,10 @@ mod tests {
         // Even with default flight_mouse = 1, Arrow keys still fly (unlike IJKL which remain mouse-mode blocked).
         let pad = poll(&[0x26, 0x25], PILOT).0;
         assert_eq!((pad.left_x, pad.left_y), (-1.0, 1.0));
+        // With flight_mouse = 0, clicking the trackpad must not engage throttle or brake/reverse.
+        let mut kb = Play { bindings: Bindings::parse("flight_mouse = 0"), ..Default::default() };
+        let (pad, _) = kb.apply(PadState::default(), &[MOUSE_LEFT, MOUSE_RIGHT], PILOT, (0.0, 0.0), 200);
+        assert_eq!((pad.right_trigger, pad.left_trigger), (0.0, 0.0));
     }
 
     #[test]
