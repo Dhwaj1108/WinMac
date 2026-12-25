@@ -1,10 +1,10 @@
 // WINMAC_METALFX_FG_SETTLE (fg-settle-source.h) on the Metal 4 presenter: the optical flow between the two real
 // pictures, encoded before the projection it helps. Included by mtl4-fx.h; its caller holds submit_lock.
 enum { FG_FLOW_DIV = 2, FG_FLOW_LEVELS = 6, FG_FLOW_WIDE = 8, FG_FLOW_FINE = 4 };
-static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict;
+static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict, fg_flow_light, fg_flow_dim;
 static id<MTLTexture> fg_flow_pic[2], fg_flow_level[2][FG_FLOW_LEVELS], fg_flow_vec[2][FG_FLOW_LEVELS];
 static id<MTLBuffer> fg_flow_field, fg_flow_scene, fg_flow_bins;
-static NSUInteger fg_flow_w, fg_flow_h;
+static NSUInteger fg_flow_w, fg_flow_h, fg_flow_ow, fg_flow_oh;
 static BOOL fg_flow_failed;
 
 static void fg_flow_release(void)
@@ -61,11 +61,13 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
         fg_flow_histo = fg_flow_kernel(lib, @"histo", 8, false, false);
         fg_flow_differ = fg_flow_kernel(lib, @"differ", 8, false, false);
         fg_flow_verdict = fg_flow_kernel(lib, @"verdict", 8, false, false);
+        fg_flow_light = fg_flow_kernel(lib, @"light", 8, false, false);
+        fg_flow_dim = fg_flow_kernel(lib, @"dim", 8, false, false);
         fg_flow_luma = fg_flow_kernel(lib, @"luma", 8, false, false);
         if (fg_flow_failed) return NO;
     }
     NSUInteger w = outW / FG_FLOW_DIV, h = outH / FG_FLOW_DIV;
-    if (fg_flow_w == w && fg_flow_h == h) return YES;
+    if (fg_flow_w == w && fg_flow_h == h && fg_flow_ow == outW && fg_flow_oh == outH) return YES;
     fg_flow_release();
     BOOL ok = YES;
     for (int i = 0; i < 2; i++) {
@@ -91,7 +93,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
     if (ok) {
         NSUInteger blocks = fg_flow_vec[0][0].width * fg_flow_vec[0][0].height;
         fg_flow_field = [device newBufferWithLength:blocks * 8 options:MTLResourceStorageModePrivate];
-        fg_flow_scene = [device newBufferWithLength:256 options:MTLResourceStorageModePrivate];
+        fg_flow_scene = [device newBufferWithLength:256 + ((outW + 7) / 8) * ((outH + 7) / 8) * 16 options:MTLResourceStorageModePrivate];
         fg_flow_bins = [device newBufferWithLength:18 * 256 * 4 options:MTLResourceStorageModePrivate];
         ok = fg_flow_field && fg_flow_scene && fg_flow_bins;
         if (fg_flow_field) make_resident(fg_flow_field);
@@ -104,12 +106,15 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
         fprintf(stderr, "winmac_metal: FG settle: no memory for the flow, going without it\n");
         return NO;
     }
+    fg_flow_ow = outW;
+    fg_flow_oh = outH;
     fg_flow_w = w;
     fg_flow_h = h;
     return YES;
 }
 
-static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous)
+static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous,
+                           id<MTLTexture> motion, u64 scale)
     API_AVAILABLE(macos(26.0))
 {
 #define FLOW_SIZE(t) MTLSizeMake((t).width, (t).height, 1)
@@ -159,6 +164,15 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
     [at setTexture:fg_flow_pic[1].gpuResourceID atIndex:2];
     [at setAddress:fg_flow_field.gpuAddress atIndex:0];
     [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][0]) threadsPerThreadgroup:eight];
+    [ce setComputePipelineState:fg_flow_light]; // behind the scene check's place in its buffer
+    [at setTexture:current.gpuResourceID atIndex:0];
+    [at setTexture:previous.gpuResourceID atIndex:1];
+    [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
+    [ce dispatchThreads:MTLSizeMake((current.width + 7) / 8, (current.height + 7) / 8, 1) threadsPerThreadgroup:eight];
+    [ce setComputePipelineState:fg_flow_dim]; // the pictures as for the light
+    [at setTexture:motion.gpuResourceID atIndex:2];
+    [at setAddress:scale atIndex:1];
+    [ce dispatchThreadgroups:one threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     [ce setComputePipelineState:fg_flow_histo];
     [at setTexture:fg_flow_level[0][1].gpuResourceID atIndex:0];
     [at setTexture:fg_flow_level[1][1].gpuResourceID atIndex:1];

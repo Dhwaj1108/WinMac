@@ -1965,6 +1965,60 @@ impl Recording {
         }
     }
 
+    /// `WINMAC_CONES_SMOOTH=1` (`swap`: 8 s in 16, to compare): the picture of `CS_ScreenSpaceBentCones` is smoothed
+    /// right after it is made (tools/metal/bridge/cones-smooth.h). `WINMAC_CONES_SMOOTH_ROUNDS` (1, to 2) and
+    /// `WINMAC_CONES_SMOOTH_TOLERANCE` (0.03 of the depth) are for tests.
+    fn smooth_cones(&mut self, p: &crate::pipeline::metal::MetalPipeline) {
+        use crate::descriptor::View;
+        let Some((shader, _)) = p.stages.first() else { return };
+        // Each pixel, every second one, and that without normals.
+        if !matches!(shader.hash.as_str(), "fd6bee808eca9976" | "117143a278e9a631" | "6edbbef18c70bf09") {
+            return;
+        }
+        static MODE: std::sync::OnceLock<(u8, u32, f32)> = std::sync::OnceLock::new();
+        let &(mode, rounds, tolerance) = MODE.get_or_init(|| {
+            let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+            let mode = match std::env::var("WINMAC_CONES_SMOOTH").as_deref() {
+                Ok("1") => 1,
+                Ok("swap") => 2,
+                _ => 0,
+            };
+            let rounds = number("WINMAC_CONES_SMOOTH_ROUNDS").unwrap_or(1.0).clamp(1.0, 2.0) as u32;
+            let tolerance = number("WINMAC_CONES_SMOOTH_TOLERANCE").unwrap_or(0.03).clamp(0.001, 1.0);
+            tracing::info!(mode, rounds, tolerance, "contact darkening smoothed (WINMAC_CONES_SMOOTH)");
+            (mode, rounds, tolerance)
+        });
+        if mode == 0 {
+            return;
+        }
+        // The cones: a texture written at table 1, dword 56; the depth: read at table 0, dword 752.
+        let texture = |table: usize, dwords: u64, written: bool| {
+            let Some(&Root::Table(at)) = self.roots[1].get(table) else { return None };
+            let pin = crate::descriptor::view(at + dwords * 4)?;
+            let placed = crate::descriptor::host::placed_texture(&pin);
+            let resource = match placed.as_ref().unwrap_or(&pin) {
+                &View::Unordered(r, ..) if written => r,
+                &View::Shader(r, _) if !written => r,
+                _ => 0,
+            };
+            crate::metal::texture::texture(resource as This)
+        };
+        let (Some(cones), Some(depth)) = (texture(1, 56, true), texture(0, 752, false)) else {
+            static MISSING: std::sync::Once = std::sync::Once::new();
+            MISSING.call_once(|| tracing::warn!("WINMAC_CONES_SMOOTH: the pass's textures were not found, left as it is"));
+            return;
+        };
+        let two = crate::metal::texture::kind::TWO;
+        let (Some(c), Some(d)) =
+            (cones.view((cones.format, two, 0, 1, 0, 1, 0)), depth.view((depth.format, two, 0, 1, 0, 1, 0)))
+        else {
+            return;
+        };
+        self.current.stream.smooth_cones(c.handle, d.handle, [cones.width, cones.height], tolerance, rounds, mode == 2);
+        self.current.keep.push(cones);
+        self.current.keep.push(depth);
+    }
+
     /// Clears or scales the 3D ray-traced alpha-light volume right after
     /// the alpha lighting's spatial filter (`WINMAC_ALPHA_LIGHT`, matching `draw::State::alpha_light`).
     fn alpha_light(&mut self, p: &crate::pipeline::metal::MetalPipeline) {
@@ -2835,6 +2889,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         r.arg_buf = args;
         r.arg_fixes = arg_fixes;
         r.ambient(p);
+        r.smooth_cones(p);
         r.alpha_light(p);
     });
 }
@@ -3906,6 +3961,7 @@ impl Recording {
             self.arg_buf = arguments;
             self.arg_fixes = arg_fixes;
             self.ambient(p);
+            self.smooth_cones(p);
             self.alpha_light(p);
             return true;
         }

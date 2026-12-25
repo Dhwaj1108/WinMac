@@ -5,6 +5,8 @@
 // All macOS 26+ APIs are guarded by API_AVAILABLE(macos(26.0)) so macOS 15.0
 // dual-arch builds compile cleanly with -Werror=unguarded-availability-new.
 
+#include <pthread.h>
+
 enum {
     MTL4_TRAIL_RING = 64,
     MTL4_TRAIL_PIPES = 8,
@@ -66,6 +68,8 @@ static int mtl4_take_recover(_Atomic uint64_t *slot, uint32_t cur_gen)
     if (pgen != 0 && pgen < cur_gen) return 0;
     return (int)psev;
 }
+// Held while a present's commands go to the display queue from another thread, and while that queue is replaced.
+static pthread_mutex_t mtl4_disp_commit_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic unsigned mtl4_queue_replaces = 0;
 static _Atomic unsigned mtl4_disp_replaces = 0;
 static u64 mtl4_mark_expected = 0;
@@ -253,7 +257,6 @@ static enum mtl4_probe_result mtl4_probe_queue_locked(
         return MTL4_PROBE_LATE;
     }
     [pcb beginCommandBufferWithAllocator:pa];
-    if (residency && detach_on()) [pcb useResidencySet:residency];
     id<MTL4ComputeCommandEncoder> pce = [pcb computeCommandEncoder];
     if (!pce) {
         [pcb endCommandBuffer];
@@ -435,12 +438,17 @@ static void mtl4_check_disp_queue_health_locked(
     if (dp >= 2 && mtl4_xev && mtl4_xval > mtl4_xev.signaledValue) {
         mtl4_xev.signaledValue = mtl4_xval;
     }
+    // The main queue may wait for a present that the old display queue never ends: after a timeout too, where only the
+    // probe's signal of `mtl4_xev` freed it while the two shared that event.
+    if (mtl4_disp_ev && mtl4_disp_val > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = mtl4_disp_val;
+    pthread_mutex_lock(&mtl4_disp_commit_lock);
     if (*disp_q_slot) {
         if (residency && !detach_on()) [(id<MTL4CommandQueue>)*disp_q_slot removeResidencySet:residency];
         if (mtl4_retired_queues) [mtl4_retired_queues addObject:*disp_q_slot];
     }
     *disp_q_slot = new_dq;
     uint32_t new_dgen = atomic_fetch_add_explicit(&mtl4_disp_gen, 1, memory_order_acq_rel) + 1;
+    pthread_mutex_unlock(&mtl4_disp_commit_lock);
     atomic_store_explicit(&mtl4_disp_recover_pending, 0, memory_order_release);
     *disp_fence_slot = new_df;
     *disp_fence_armed_ptr = 0;

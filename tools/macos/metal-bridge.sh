@@ -180,7 +180,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 40
+#define ABI 42
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -3708,11 +3708,7 @@ static NTSTATUS make_pipeline(void *p)
                     atomic_fetch_add(&archive_hits, 1);
                 } else {
                     if (has_arc) atomic_fetch_add(&archive_misses, 1);
-                    MTL4CompilerTaskOptions *opts4 = nil;
-                    if (has_arc) {
-                        opts4 = [MTL4CompilerTaskOptions new];
-                        opts4.lookupArchives = read_mtl4_archives_by_kind[ARCHIVE_KIND_COMPUTE];
-                    }
+                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(ARCHIVE_KIND_COMPUTE);
                     __block int compiled_slot = 0;
                     __block u64 dirty_after = 0;
                     pipeline = compile_with_retry("compute-mtl4", &error, ^id(NSError **e) {
@@ -3878,6 +3874,7 @@ static void mtl4_fill_color_attachments(MTL4RenderPipelineColorAttachmentDescrip
 }
 #endif
 #include "wire-overlay.h"
+#include "cones-smooth.h"
 static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
@@ -4366,6 +4363,7 @@ enum {
     K_CLEAR_RECT = 44, // target, first slice, level, slices, type (0 float, 1 unsigned, 2 signed), x|y, w|h, v0|v1, v2|v3
     K_WIRE_RESOLVE = 45, // WINMAC_WIRE_OVERLAY (wire-overlay.h)
     K_RAIN_RESOLVE = 48, // WINMAC_RAIN_LAYER (wire-overlay.h)
+    K_SMOOTH_CONES = 49, // cones-smooth.h
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 
@@ -6802,20 +6800,13 @@ static NTSTATUS submit(void *p)
                 }
                 END_BLIT
                 break;
-            case K_WIRE_RESOLVE: {
-                if (len != 12) { ok = 0; break; }
+            case K_WIRE_RESOLVE: case K_RAIN_RESOLVE: case K_SMOOTH_CONES: {
+                if (len != (kind == K_WIRE_RESOLVE ? 12 : kind == K_RAIN_RESOLVE ? 9 : 6)) { ok = 0; break; }
                 COMPUTE
                 if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
-                if (wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)) compute_dirty = 0;
-                break;
-            }
-            case K_RAIN_RESOLVE: {
-                if (len != 9) { ok = 0; break; }
-                COMPUTE
-                if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
-                RESET_COMPUTE_CACHE();
-                if (rain_resolve(compute, OBJ(o[0]), OBJ(o[1]), o)) compute_dirty = 0;
+                if (kind == K_SMOOTH_CONES ? cones_smooth(compute, o) : kind == K_WIRE_RESOLVE ? wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)
+                    : rain_resolve(compute, OBJ(o[0]), OBJ(o[1]), o)) compute_dirty = 0;
                 break;
             }
             case K_SPATIAL_UPSCALE: {
@@ -9338,6 +9329,7 @@ static NTSTATUS archive_stats(void *p)
     return 0;
 }
 
+#include "memory-writable.h" // 31
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     init_ct,
     nop_ct,
@@ -9370,6 +9362,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     vm_detach,
     host_memory,
     hdr_display,
+    memory_writable,
 };
 OBJC
 /usr/bin/clang -include "$out/winmac-family.h" -arch "$clang_arch" "$@" -O2 -g -fobjc-arc -fvisibility=hidden \

@@ -94,6 +94,8 @@ pub(crate) enum Kind {
     WireResolve = 45,
     /// `WINMAC_RAIN_LAYER`: puts the layer of the raindrops over an upscaled output ([`Stream::rain_resolve`]).
     RainResolve = 48,
+    /// `WINMAC_CONES_SMOOTH`: smooths the contact darkening right after its pass ([`Stream::smooth_cones`]).
+    SmoothCones = 49,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -859,6 +861,21 @@ impl Stream {
     pub(crate) fn rain_resolve(&mut self, r: &RainResolve) {
         let size = u64::from(r.size[0]) | u64::from(r.size[1]) << 32;
         self.push(Kind::RainResolve, &[r.layer, r.dst, size, pair(r.jitter[0], r.jitter[1]), pair(r.scale[0], r.scale[1]), pair(r.near, r.edge), r.depth_resource_id, pair(r.look[0], r.look[1])]);
+    }
+
+    /// `WINMAC_CONES_SMOOTH`: smooths `cones` over neighbours whose `depth` lies on one plane with a pixel's, to
+    /// `tolerance` of it, in twice `rounds` steps of 3 x 3; `swap`: 8 s in 16 only. Outside a render pass.
+    pub(crate) fn smooth_cones(&mut self, cones: Handle, depth: Handle, size: [u32; 2], tolerance: f32, rounds: u32, swap: bool) {
+        self.push(
+            Kind::SmoothCones,
+            &[
+                cones,
+                depth,
+                u64::from(size[0]) | u64::from(size[1]) << 32,
+                u64::from(tolerance.to_bits()) | u64::from(rounds) << 32,
+                u64::from(swap),
+            ],
+        );
     }
 
     /// `other`'s commands after this stream's, with its argument bytes and title-address fixups.

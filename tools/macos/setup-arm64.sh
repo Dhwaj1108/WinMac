@@ -519,7 +519,8 @@ fi
 # 9. Build native ARM64 Metal bridge and verify arm64ec winmac.exe starts under ARM64 Wine.
 bridge_dll="$ROOT/target/metal-arm64/aarch64-windows/winmac_metal.dll"
 bridge_so="$ROOT/target/metal-arm64/aarch64-unix/winmac_metal.so"
-if [[ ! -f $bridge_dll || ! -f $bridge_so || tools/macos/metal-bridge.sh -nt $bridge_so || tools/metal/bridge/arm64-wine.h -nt $bridge_so ]]; then
+bridge_dylib="$ROOT/target/metal-arm64/arm64-unix/winmac_metal.dylib" # the native shader preparation's
+if [[ ! -f $bridge_dll || ! -f $bridge_so || ! -f $bridge_dylib || tools/macos/metal-bridge.sh -nt $bridge_dylib || tools/macos/metal-bridge.sh -nt $bridge_so || tools/metal/bridge/arm64-wine.h -nt $bridge_so ]]; then
   say "building the native ARM64 Metal bridge"
   WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh "$ROOT/target/metal-arm64" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \
     || die "the ARM64 Metal bridge failed to build"
@@ -529,8 +530,9 @@ fi
 fsr_noted="$(cat "$ROOT/target/metal-fsr4/fsr4-root" 2>/dev/null || true)"
 fsr_root="${WINMAC_FSR4_ROOT:-${fsr_noted:-$HOME/Library/Application Support/fsr4-native-macos}}"
 fsr_arm64_dll="$ROOT/target/metal-arm64-fsr4/aarch64-windows/winmac_metal.dll"
+fsr_arm64_dylib="$ROOT/target/metal-arm64-fsr4/arm64-unix/winmac_metal.dylib"
 if [[ -d $fsr_root/src && -d $fsr_root/build/fsr412_native_1080 ]] &&
-   [[ ! -f $fsr_arm64_dll || tools/macos/metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ]]; then
+   [[ ! -f $fsr_arm64_dll || ! -f $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ]]; then
   say "building the native ARM64 FSR 4 Metal bridge"
   WINMAC_BRIDGE_ARCH=arm64 WINMAC_FSR4_ROOT="$fsr_root" WINMAC_BUILD_FSR4=1 \
     sh tools/macos/metal-bridge.sh "$ROOT/target/metal-arm64-fsr4" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \

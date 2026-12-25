@@ -45,6 +45,43 @@ static __strong id mtl4_at_pres_c;
 static id<MTLBuffer> mtl4_proj_res_map, mtl4_proj_res_cam;
 static id<MTLTexture> mtl4_proj_res_d, mtl4_proj_res_m;
 
+// `WINMAC_MTL4_PRESENT_WHEN_DONE=1` (off unless set): a present goes to the display queue only when the frame it shows is
+// done on the main queue.
+//
+// It used to be committed at once, behind a wait for the main queue's event. In every 4 s freeze looked at (15 in five
+// logs, 20 to 23 Dec 2026, Apple M5 Pro, macOS 27) such a present stood waiting while the submission it waited for stood
+// still inside MetalFX's temporal scaler. The present's wait ran out exactly 4.0 s after its commit, and the scaler then
+// finished within 2 to 14 ms: each kept the other from going on. With the present held back there is no wait on the GPU
+// for the scaler to meet. The event is still waited for there, so the order is the same; it has only happened already.
+static int present_when_done(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_MTL4_PRESENT_WHEN_DONE");
+        on = e && strcmp(e, "1") == 0;
+        if (on) fprintf(stderr, "winmac_metal: presents wait for their frame before they go to the GPU (WINMAC_MTL4_PRESENT_WHEN_DONE)\n");
+    }
+    return on;
+}
+
+// Runs `show` on a thread of its own once `ev` has reached `value`, one after the other in the order asked for. After
+// `limit_s` seconds it runs all the same, as a present did before.
+static void present_in_turn(id<MTLSharedEvent> ev, u64 value, int limit_s, void (^show)(void)) API_AVAILABLE(macos(12.0))
+{
+    static dispatch_queue_t line;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        line = dispatch_queue_create("winmac.present", dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    });
+    dispatch_async(line, ^{
+        @autoreleasepool {
+            [ev waitUntilSignaledValue:value timeoutMS:(u64)limit_s * 1000ull];
+            show();
+        }
+    });
+}
+
 static void fg_flow_release(void);
 static void mtl4_fg_project_release(void)
 {
@@ -141,7 +178,8 @@ static void mtl4_fx_init(void)
 
         id<MTL4CommandQueue> dq4 = [device newMTL4CommandQueue];
         id<MTLFence> df4 = [device newFence];
-        if (!dq4 || !df4) {
+        id<MTLSharedEvent> dev4 = [device newSharedEvent];
+        if (!dq4 || !df4 || !dev4) {
             fprintf(stderr, "winmac_metal: mtl4 display queue creation failed\n");
             return;
         }
@@ -150,6 +188,7 @@ static void mtl4_fx_init(void)
         mtl4_fx_compiler = comp;
         mtl4_disp_queue = dq4;
         mtl4_disp_fence = df4;
+        mtl4_disp_ev = dev4;
         mtl4_disp_fence_armed = 0;
         mtl4_disp_done_val = 0;
         mtl4_fx_is_ready = 1;
@@ -435,7 +474,6 @@ static int fg_pass_capture_mtl4(
 
     [calloc4 reset];
     [cb_cap4 beginCommandBufferWithAllocator:calloc4];
-    if (residency && detach_on()) [cb_cap4 useResidencySet:residency];
 
     id<MTL4ComputeCommandEncoder> ce = [cb_cap4 computeCommandEncoder];
     if (!ce) {
@@ -575,7 +613,10 @@ static BOOL fg_project_encode_mtl4(
     [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch
                 visibilityOptions:MTL4VisibilityOptionDevice];
     [ce setArgumentTable:at_c];
-    if (settle) fg_flow_encode(ce, at_c, current, previous);
+    if (settle) {
+        float to[2] = { sx, sy };
+        fg_flow_encode(ce, at_c, current, previous, mv, mtl4_pres_push(ubuf, uused, to, sizeof(to), fg_retain, NULL));
+    }
     [ce setComputePipelineState:fg_camera_pso];
     [at_c setTexture:depth.gpuResourceID atIndex:0];
     [at_c setTexture:mv.gpuResourceID atIndex:1];
@@ -809,7 +850,7 @@ static BOOL present_mtl4_body_impl(
                         }
                         if (slots_ok) {
                             if (mtl4_disp_done_val > 0) {
-                                [q4 waitForEvent:mtl4_xev value:mtl4_disp_done_val];
+                                [q4 waitForEvent:mtl4_disp_ev value:mtl4_disp_done_val];
                                 mtl4_disp_done_val = 0;
                             }
                             os_unfair_lock_lock(&residency_lock);
@@ -835,7 +876,6 @@ static BOOL present_mtl4_body_impl(
                             id<MTL4CommandBuffer> cb_fg4 = (id<MTL4CommandBuffer>)mtl4_pres_cb[fg_slot];
                             [fgalloc reset];
                             [cb_fg4 beginCommandBufferWithAllocator:fgalloc];
-                            if (residency && detach_on()) [cb_fg4 useResidencySet:residency];
 
                             id fg_gth = mtl4_gt_acquire(1500);
                             struct gt_rec fg_gtr[2];
@@ -1039,7 +1079,7 @@ static BOOL present_mtl4_body_impl(
         int seed_slot = (int)(mtl4_pres_idx++ & (MTL4_PRES_RING - 1));
         if (mtl4_wait_sem(mtl4_pres_sem[seed_slot], "present_fg_seed")) {
             if (mtl4_disp_done_val > 0) {
-                [q4 waitForEvent:mtl4_xev value:mtl4_disp_done_val];
+                [q4 waitForEvent:mtl4_disp_ev value:mtl4_disp_done_val];
                 mtl4_disp_done_val = 0;
             }
             os_unfair_lock_lock(&residency_lock);
@@ -1052,7 +1092,6 @@ static BOOL present_mtl4_body_impl(
             id<MTL4CommandBuffer> cb_seed4 = (id<MTL4CommandBuffer>)mtl4_pres_cb[seed_slot];
             [salloc reset];
             [cb_seed4 beginCommandBufferWithAllocator:salloc];
-            if (residency && detach_on()) [cb_seed4 useResidencySet:residency];
 
             id<MTL4ComputeCommandEncoder> sce = [cb_seed4 computeCommandEncoder];
             [sce waitForFence:mtl4_fence beforeEncoderStages:MTLStageBlit];
@@ -1094,7 +1133,10 @@ static BOOL present_mtl4_body_impl(
     // Stage 2: cross-queue handoff from q4 (render + FG compute) to dq4 (display queue).
     u64 handoff_val = ++mtl4_xval;
     [q4 signalEvent:mtl4_xev value:handoff_val];
-    [dq4 waitForEvent:mtl4_xev value:handoff_val];
+    // With frame generation its two presents are handed over together.
+    const int in_turn = present_when_done();
+    void (^show_made)(id<MTL4CommandQueue>) = nil;
+    if (!in_turn) [dq4 waitForEvent:mtl4_xev value:handoff_val];
 
     // Stage 3a: interpolated frame drawable blit on dedicated display queue dq4.
     if (fg_disp_ready && drawable_interp) {
@@ -1110,7 +1152,6 @@ static BOOL present_mtl4_body_impl(
 
         [ialloc reset];
         [cb_i4 beginCommandBufferWithAllocator:ialloc];
-        if (residency && detach_on()) [cb_i4 useResidencySet:residency];
 
         id<MTLTexture> itarget = drawable_interp.texture;
         MTLViewport iviewport = picture_viewport(itarget.width, itarget.height, fit, disp_out_c.width, disp_out_c.height);
@@ -1212,9 +1253,9 @@ static BOOL present_mtl4_body_impl(
         [cb_i4 endCommandBuffer];
 
         dispatch_semaphore_t isem = mtl4_pres_sem[disp_ip_slot];
-        uint32_t idisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
+        __block uint32_t idisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
         MTL4CommitOptions *iopts = [MTL4CommitOptions new];
-        u64 interp_commit_ns = now_ns();
+        __block u64 interp_commit_ns = now_ns();
         [iopts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             (void)disp_i_retain;
             mtl4_slow_note("present of a made frame", interp_commit_ns, 0, 0, fb.GPUStartTime, fb.GPUEndTime);
@@ -1235,10 +1276,17 @@ static BOOL present_mtl4_body_impl(
             }
         }
         if (before_fg) pace_display(drawable_interp, frame_id, 1);
-        [dq4 waitForDrawable:drawable_interp];
-        [dq4 commit:&cb_i4 count:1 options:iopts];
-        [dq4 signalDrawable:drawable_interp];
-        [drawable_interp present];
+        id<CAMetalDrawable> made = drawable_interp;
+        void (^show_it)(id<MTL4CommandQueue>) = ^(id<MTL4CommandQueue> to) {
+            interp_commit_ns = now_ns();
+            idisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
+            [to waitForDrawable:made];
+            [to commit:&cb_i4 count:1 options:iopts];
+            [to signalDrawable:made];
+            [made present];
+        };
+        if (in_turn) show_made = show_it;
+        else show_it(dq4);
         fg_note_shown();
         drawable_interp = nil;
     } else if (fg_disp_ready) {
@@ -1248,6 +1296,14 @@ static BOOL present_mtl4_body_impl(
     // Stage 3b: real frame drawable blit on dedicated display queue dq4.
     int rp_slot = (int)(mtl4_pres_idx++ & (MTL4_PRES_RING - 1));
     if (!mtl4_wait_sem(mtl4_pres_sem[rp_slot], "present_real")) {
+        if (show_made)
+            present_in_turn((id<MTLSharedEvent>)mtl4_xev, handoff_val, mtl4_wait_secs(), ^{
+                pthread_mutex_lock(&mtl4_disp_commit_lock);
+                id<MTL4CommandQueue> to = (id<MTL4CommandQueue>)mtl4_disp_queue;
+                [to waitForEvent:mtl4_xev value:handoff_val];
+                show_made(to);
+                pthread_mutex_unlock(&mtl4_disp_commit_lock);
+            });
         pthread_mutex_unlock(&submit_lock);
         a->width = target.width; a->height = target.height;
         a->cpu_ns = now_ns() - start; a->ok = 1;
@@ -1261,7 +1317,6 @@ static BOOL present_mtl4_body_impl(
     if (present_src) [real_retain addObject:present_src];
     [ralloc reset];
     [cb_r4 beginCommandBufferWithAllocator:ralloc];
-    if (residency && detach_on()) [cb_r4 useResidencySet:residency];
 
 #ifdef WINMAC_HAVE_FSR4
     if (fsr4_requested() && atomic_fetch_add(&fsr4_presents, 1) == 1799 && !atomic_load(&fsr4_encoded))
@@ -1359,10 +1414,10 @@ static BOOL present_mtl4_body_impl(
 
     [cb_r4 endCommandBuffer];
     dispatch_semaphore_t rsem = mtl4_pres_sem[rp_slot];
-    uint32_t rdisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
+    __block uint32_t rdisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
     NSMutableArray<id<MTLAllocation>> *real_defer_unres = defer_unresident_take();
     MTL4CommitOptions *ropts = [MTL4CommitOptions new];
-    u64 real_commit_ns = now_ns();
+    __block u64 real_commit_ns = now_ns();
     [ropts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
         (void)real_retain;
         defer_unresident_drain(real_defer_unres);
@@ -1383,14 +1438,31 @@ static BOOL present_mtl4_body_impl(
         os_unfair_lock_unlock(&spacing_lock);
     }
     if (before_fg) pace_display(drawable, frame_id, 0);
-    [dq4 waitForDrawable:drawable];
-    [dq4 commit:&cb_r4 count:1 options:ropts];
-    [dq4 signalDrawable:drawable];
-    u64 disp_done = ++mtl4_xval;
-    [dq4 signalEvent:mtl4_xev value:disp_done];
+    u64 disp_done = ++mtl4_disp_val;
     mtl4_disp_done_val = disp_done;
-    if (fg_paced_real) [drawable presentAfterMinimumDuration:fg_pace_dt];
-    else [drawable present];
+    void (^show)(id<MTL4CommandQueue>) = ^(id<MTL4CommandQueue> to) {
+        [to waitForDrawable:drawable];
+        [to commit:&cb_r4 count:1 options:ropts];
+        [to signalDrawable:drawable];
+        [to signalEvent:mtl4_disp_ev value:disp_done];
+        if (fg_paced_real) [drawable presentAfterMinimumDuration:fg_pace_dt];
+        else [drawable present];
+    };
+    if (in_turn) {
+        present_in_turn((id<MTLSharedEvent>)mtl4_xev, handoff_val, mtl4_wait_secs(), ^{
+            // The queue as it is now: a fault may have replaced it since.
+            pthread_mutex_lock(&mtl4_disp_commit_lock);
+            id<MTL4CommandQueue> to = (id<MTL4CommandQueue>)mtl4_disp_queue;
+            rdisp_gen = atomic_load_explicit(&mtl4_disp_gen, memory_order_relaxed);
+            real_commit_ns = now_ns();
+            [to waitForEvent:mtl4_xev value:handoff_val];
+            if (show_made) show_made(to);
+            show(to);
+            pthread_mutex_unlock(&mtl4_disp_commit_lock);
+        });
+    } else {
+        show(dq4);
+    }
 
     pthread_mutex_unlock(&submit_lock);
     a->width = target.width;

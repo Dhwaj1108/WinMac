@@ -189,6 +189,8 @@ ensure_native_prebuilder() {
         _dylib="$ROOT/target/metal/arm64-unix/winmac_metal.dylib"
     fi
     [ -f "$_dylib" ] || return 1
+    # A library older than its bridge refuses every pipeline: made again here, or Wine prepares.
+    sh "$ROOT/tools/macos/native-bridge.sh" "$_dylib" || return 1
     if [ -z "${WINMAC_MSC_LIB:-}" ]; then
         _msc="$(dirname "$WINE")/../lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
         [ -f "$_msc" ] && export WINMAC_MSC_LIB="$_msc"

@@ -23,6 +23,10 @@ static _Atomic int mtl4_post_fault_bar = 0;
 static __strong id mtl4_queue;
 static id<MTLSharedEvent> mtl4_xev;
 static _Atomic u64 mtl4_xval = 0;
+// Counts the presents that are done. An event of its own: the main queue signals `mtl4_xev` too, and a present handed over
+// late (present_when_done, mtl4-fx.h) would signal a lower value there after a higher one.
+static id<MTLSharedEvent> mtl4_disp_ev;
+static _Atomic u64 mtl4_disp_val = 0;
 static _Atomic u64 mtl4_last_serial_pub = 0;
 static int mtl4_last_on_m3 = 0;
 static int mtl4_need_queue_bar = 0;
@@ -80,6 +84,20 @@ static int mtl4_tbdr_pipe_on(void)
     return on;
 }
 
+// WINMAC_MTL4_EARLY_COMMIT=<ms> (off unless set): a submission that has been encoded for <ms> is committed in parts
+// (mtl4-cmd-submit.h). For Macs where the GPU waits for the submit thread; one the GPU holds back gains nothing.
+static _Atomic u64 mtl4_early_parts;
+static u64 mtl4_early_commit_ns(void)
+{
+    static long long ns = -1;
+    if (ns < 0) {
+        const char *e = getenv("WINMAC_MTL4_EARLY_COMMIT");
+        double ms = e ? atof(e) : 0;
+        ns = ms > 0 && ms < 1000 ? (long long)(ms * 1e6) : 0;
+        if (ns) fprintf(stderr, "winmac_metal: submissions are committed in parts every %.2f ms of encoding (WINMAC_MTL4_EARLY_COMMIT)\n", ms);
+    }
+    return (u64)ns;
+}
 static int mtl4_blit_coalesce_mode(void)
 {
     static int mode = -1;
@@ -215,6 +233,8 @@ static void mtl4_wake_all_waiters(void)
     u64 xval = atomic_load_explicit(&mtl4_xval, memory_order_acquire);
     if (event && serial > event.signaledValue) event.signaledValue = serial;
     if (mtl4_xev && xval > mtl4_xev.signaledValue) mtl4_xev.signaledValue = xval;
+    u64 shown = atomic_load_explicit(&mtl4_disp_val, memory_order_acquire);
+    if (mtl4_disp_ev && shown > mtl4_disp_ev.signaledValue) mtl4_disp_ev.signaledValue = shown;
     if (completion_word && serial > 0) {
         u64 seen = atomic_load(completion_word);
         while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}

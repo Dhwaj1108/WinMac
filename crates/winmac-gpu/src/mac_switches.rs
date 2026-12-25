@@ -1216,7 +1216,8 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 /// `winmac_shader::emit::clean`'s bits, decimal or `0x` hex: 1 dead code,
 /// 2 constants and identities, 4 one instruction for one value, 8 what a
 /// branch taken says, 16 one read for one place within a block, 32 one read for one place of the host's
-/// own tables wherever an earlier one reaches). Off by
+/// own tables wherever an earlier one reaches, 64 old register values nothing reads, 128 meetings of a thread
+/// group at a barrier that nothing needs). Off by
 /// default. Exact: fewer instructions, the same results. It changes every
 /// translation, so the first run with it translates every program again.
 pub(crate) fn shader_clean() -> u32 {
