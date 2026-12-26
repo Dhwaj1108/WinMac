@@ -2863,6 +2863,13 @@ fn mip_drop(memory: usize, desc: &ResourceDesc, kind: u64, samples: u32, more: u
     if desc.width.max(u64::from(desc.height)) < 1024 {
         return 0;
     }
+    // Keep all mip levels on <=1024 BC3 textures (DXGI 76/77/78): the title composites
+    // character skin/tattoo atlases (1024x1024 format 78) via GPU copies; dropping level 0
+    // and recreating them on copy leaves coloured noise on Jason's arms/shoulders/neck
+    // even with WINMAC_METAL_MIP_COPY_WHOLE=1.
+    if desc.width.max(u64::from(desc.height)) <= 1024 && matches!(desc.format, 76 | 77 | 78) {
+        return 0;
+    }
     if KEEP_MIPS.lock().unwrap_or_else(|e| e.into_inner()).contains(&memory) {
         return 0;
     }
