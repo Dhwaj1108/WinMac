@@ -586,9 +586,9 @@ struct LauncherTests {
             let mode = try run(launch)
             precondition(mode == expected + "\n")
         }
-        // A label keeps the colons after the first one (the 16:10 choice once showed as "10, fills a MacBook screen)").
+        // A label keeps the colons after the first one (the 16:10 choice once showed as "10)").
         let wide = quick.first { $0.id == "WINMAC_OUTPUT" }!.choices.first { $0.0 == "1728x1080" }!
-        precondition(wide.1 == "1728 × 1080 (16:10, fills a MacBook screen)")
+        precondition(wide.1 == "1728 × 1080 (16:10)")
         // Both 16:10 sizes run on Series S too; the 16:9 sizes above 1920 × 1080 are Series X sizes.
         var sx = Settings(); precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("1728x1080") && !sx.supportsOutput("2560x1440"))
         sx.values["WINMAC_CONSOLE"] = "series-x"; precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("2560x1440"))
@@ -659,7 +659,7 @@ struct LauncherTests {
         settings.values[upscaler.id] = "temporal"
         precondition(settings.fsrMode == nil && settings.environment["WINMAC_FSR4"] == nil)
         Settings.fsrNative = true
-        // The System page's optional FSR 4 step: installed means the bridge and the runtime folder, and the
+        // The Setup page's optional FSR 4 step: installed means the bridge and the runtime folder, and the
         // install runs the checkout's own script from its folder (a path with a space and a quote here).
         let runtime = temp.appendingPathComponent("fsr runtime")
         precondition(!Settings.fsrInstalled(root: repo, runtime: runtime))
@@ -740,9 +740,11 @@ struct LauncherTests {
         precondition(settings.runtimeLabel("arm64-crossarch", "Native ARM64 (CrossArch)", arm64Installed: true, crossArch: false).hasSuffix("(not installed)"))
         precondition(settings.runtimeLabel("arm64-crossarch", "Native ARM64 (CrossArch)", arm64Installed: true, crossArch: true) == "Native ARM64 (CrossArch)")
         precondition(settings.runtimeLabel("arm64-fex", "Native ARM64 (FEX)", arm64Installed: true, crossArch: false) == "Native ARM64 (FEX)")
-        precondition(settings.runtimeHint(arm64Installed: false, crossArch: false).contains("System → Native ARM64 Wine"))
+        precondition(settings.runtimeHint(arm64Installed: false, crossArch: false).contains("Setup → Native ARM64 Wine"))
         precondition(settings.runtimeHint(arm64Installed: true, crossArch: false).contains("FEX-darwin"))
         precondition(settings.runtimeHint(arm64Installed: true, crossArch: true).contains("CrossArchitecture.framework"))
+        precondition(settings.runtimeHint(arm64Installed: true, crossArch: true, outdated: true).contains("out of date"))
+        precondition(!settings.runtimeHint(arm64Installed: false, crossArch: false, outdated: true).contains("out of date"))
 
         // Detection of installed ARM64 Wine, CrossArchitecture.framework, stale bridge, and setup process env.
         let arm64Cache = temp.appendingPathComponent("arm64-cache")
@@ -771,6 +773,13 @@ struct LauncherTests {
             try Data().write(to: f)
         }
         precondition(Settings.arm64CrossArchInstalled(root: repo, cache: arm64Cache))
+        // A Wine from before the sound fix is told by its driver; with no driver to look at, nothing is said.
+        let soundDriver = arm64Wine.appendingPathComponent("lib/wine/aarch64-unix/winecoreaudio.so")
+        precondition(!Settings.arm64WineOutdated(root: repo, cache: arm64Cache))
+        try Data("\0WINMAC_AUDIO_CUSHION_MS\0".utf8).write(to: soundDriver)
+        precondition(Settings.arm64WineOutdated(root: repo, cache: arm64Cache))
+        try Data("\0WINMAC_AUDIO_CUSHION_MS\0WINMAC_AUDIO_LEVEL\0".utf8).write(to: soundDriver)
+        precondition(!Settings.arm64WineOutdated(root: repo, cache: arm64Cache))
         let bridgeSource = scripts.appendingPathComponent("metal-bridge.sh")
         try Data().write(to: bridgeSource)
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: bridgeSource.path)
