@@ -13,25 +13,35 @@
 
 ## M5 Optimization Fork (Dhwaj1108/WinMac)
 
-This fork is rebased onto upstream WinMac `v0.1.9` (`626004c`) with opt-in graphics presets, resolution/render-scale overrides, Wine drive-probe protection (`GetDriveTypeW`), and opt-in compute dispatch skips tuned for 16 GB Apple Silicon (M5) thermals and unified memory. When unset, default WinMac behaviour is unchanged.
+This fork tracks upstream WinMac **`v0.1.18+`** (`1e07684`, including `#596` HDR brightness fix, `#643` lamp-grid speedup, `#597` wire-overlay fix, and `#533` phone camera fix) with ready-to-use **16 GB Apple Silicon (M5) balanced 30 FPS presets**, trackpad-friendly controls, and a surgical skin-corruption fix. When unset, default WinMac behaviour is unchanged.
+
+### Quick Start — 16 GB M5 Balanced 30 FPS Preset
+
+Copy the example configs into your WinMac Saves directory and run the included launcher:
+
+```bash
+mkdir -p ~/Library/Application\ Support/WinMac/Saves/7952987A
+cp presets/16gb-m5/controls.example.ini ~/Library/Application\ Support/WinMac/Saves/controls.ini
+cp presets/16gb-m5/settings.example.ini ~/Library/Application\ Support/WinMac/Saves/7952987A/settings.ini
+./presets/16gb-m5/launch-16gb.sh        # add --hdr for #596-fixed HDR10, or --mods for ViceHook/Kerosene
+```
+
+What this preset includes:
+- **16 GB Unified Memory tuned for 30 FPS:** `1920x1080` output @ `50%` internal (`960x544`) via **FSR 4.1.2 Lite-RG** (MetalFX temporal fallback), Retina `linear` present (`~0.29 ms`), `WINMAC_CROWD_DENSITY=0.60`, `WINMAC_TRAFFIC_DENSITY=0.60`, `WINMAC_DRAW_SCALE=0.50`, `WINMAC_KEPT_MIPS_MB=384`, `WINMAC_METAL_BUDGET_GB=6.8`, `WINMAC_METAL_GOVERNOR_GB=11.5`, `WINMAC_DSTORAGE_MEMCACHE_MB=192`, `WINMAC_SUBRENDER_WORKERS=5`, `WINMAC_METAL_THREAD_PRIORITY=1`.
+- **Clean SDR default (fixed HDR optional):** `WINMAC_HDR=0` by default to prevent blown-out skies/clouds on displays with low EDR headroom; pass `--hdr` to opt into upstream `#596`-fixed HDR10.
+- **Skin-corruption fix with fast texture uploads:** Keeps `WINMAC_METAL_TEX_MIP_DROP=1` for giant `2048`/`4096` world textures while protecting `<=1024` BC3 (`DXGI 76/77/78`) character skin/tattoo atlases from mip-drop noise in `crates/winmac-gpu/src/metal/texture.rs`.
+- **Trackpad-friendly & flight controls:** `WINMAC_AIM_TOGGLE=1`, `Z` (`LT`) / `T` (`RT`) alongside mouse clicks for simultaneous-hold activities on Apple Force Touch trackpads, `WINMAC_FLIGHT_MOUSE=0` (ignores stray trackpad clicks while flying), and Arrow-key arcade flight (`UP` climbs, `DOWN` dives).
+- **Measured on MacBook Pro M5 (16 GB RAM):** Locked **~29.6–30.5 FPS** flying over Vice City (`~11.6–11.8 GB` RAM, `gpu_ms med=27.2 ms`, `0` skin rebuilds, water intact).
+
+### Additional Fork Variables
 
 | Variable | Accepted values | Behaviour |
 |---|---|---|
-| `WINMAC_GRAPHICS_PRESET` | `inspect`, `cap`, `shadows`, `low`, `ultralow` (alias `lowest`, case-insensitive) | Hooks `frame_settings_mgr_apply` on the `0x6F8`-byte settings block: `inspect` logs initial Series S defaults only; `cap` sets `frame_rate=30`, `desired_fps=30.0`, `force_desired_fps=true`, and `motion_blur=false`; `shadows` adds directional, local, RT, alpha, soft, grass, particle, and height shadow reductions; `low` adds `shadows`/`cap` plus GI, lighting, mirror, reflections, volumetrics, `water_tess=0`, `hair_gpu_memory_budget=0`, tessellation/decal/deepsurface/SSRO/tree/imposter/vehicle reductions, `grass_lod=0.5`, `detail_dist=0.75`, `texture_distance_all=1.0`, and `sharpen=0.75` (preserving Series S water refraction/SSR/sim, `alpha_transmission`, skin limits, and boot-sensitive fields); `ultralow` further sets `grass_lod=0.25`, `detail_dist=0.5`, and `small_cull=2.0`. |
-| `WINMAC_RENDER_SCALE` | Positive finite float (clamped to `0.25`–`1.0`) | Detours `frame_upscaler_fsr_render_size` to scale the 3D internal render width and height relative to output size aligned to a `16` px grid (skipped if upstream `WINMAC_UPSCALER_MODE` already hooked it). |
-| `WINMAC_OUTPUT_SIZE` | `<W>x<H>` (`W >= 640`, `H >= 360`) | Writes `video.resolutionFullscreen` (and legacy `3840x2160` UI layout flags) in `frame_settings_mgr_apply` (requires `WINMAC_GRAPHICS_PRESET` to be set) and patches the UI memory pool `mov` immediate (`ui_pool_bytes_for`, e.g. **72 MiB** for `1280x720` or **78 MiB** for `1664x936` on `series-s` vs. stock 82 MiB for `1920x1080`). |
-| `WINMAC_SKIP_COMPUTE_HASHES` | Comma-separated shader hash prefixes | Omits matching compute dispatches via `held_back` in the Metal command list (e.g. `<hash1>,<hash2>`). |
-
-Example launch command for a 16 GB M5 Mac (Series S native Metal backend, 720p UI pool patch, 30 FPS clamp, `WINMAC_METAL_GOVERNOR=1` via `16gb`, `WINMAC_METALFX_FG=0` so frame generation stays off):
-
-```bash
-WINMAC_SET=16gb \
-WINMAC_GRAPHICS_PRESET=low \
-WINMAC_OUTPUT_SIZE=1280x720 \
-WINMAC_RENDER_SCALE=0.7 \
-WINMAC_METALFX_FG=0 \
-tools/macos/repro-native.sh "/path/to/<title executable>.exe"
-```
+| `WINMAC_GRAPHICS_PRESET` | `inspect`, `cap`, `shadows`, `visual`/`balanced`, `low`, `ultralow` | Hooks `frame_settings_mgr_apply`: `cap` locks `frame_rate=30` and disables motion blur; `low` cuts heavy shadows/GI/volumetrics/`water_tess=0` while preserving Series S water refraction/SSR/sim; `visual` keeps Series S lighting/decals/deepsurface/particles. |
+| `WINMAC_RENDER_SCALE` | `0.25`–`1.0` | Scales 3D internal render size on a `16` px grid when `WINMAC_UPSCALER_MODE` isn't set. |
+| `WINMAC_OUTPUT_SIZE` | `<W>x<H>` (`W >= 640`, `H >= 360`) | Writes `video.resolutionFullscreen` and patches the UI pool size (requires `WINMAC_GRAPHICS_PRESET`). |
+| `WINMAC_AIM_TOGGLE` / `WINMAC_FLIGHT_MOUSE` | `0` / `1` | Toggle aim on trackpad / disable mouse-click throttle+brake in aircraft (`flight_mouse=0`). |
+| `WINMAC_SKIP_COMPUTE_HASHES` | Comma-separated prefixes | Omits matching compute dispatches via `held_back`. |
 
 ---
 
